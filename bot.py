@@ -79,13 +79,15 @@ def report(name, data):
 
 
 class Health(BaseHTTPRequestHandler):
-    """Answers 200 only while the loop is alive, so a stuck bot shows as down, not just a dead one."""
+    """A stuck loop is down (503), not just a dead one. A running loop whose last reply
+    didn't send is "issues": up, but people aren't getting answers."""
     def do_GET(self):
         if self.path != "/health":
-            status = 404
+            status, body = 404, b"not found"
+        elif time.monotonic() - last_tick >= STALE_SECONDS:
+            status, body = 503, b"stuck"
         else:
-            status = 200 if time.monotonic() - last_tick < STALE_SECONDS else 503
-        body = b"ok" if status == 200 else b"stuck" if status == 503 else b"not found"
+            status, body = 200, b"issues: last send failed" if imessage.last_send_failed else b"ok"
         self.send_response(status)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))

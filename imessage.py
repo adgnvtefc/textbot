@@ -45,10 +45,21 @@ LIMIT ?
 """
 
 
+# Whether this process's last send failed. Each service's /health reads it: Messages can stop
+# sending while everything keeps running (it did for a week in Nov 2026), and that should show.
+last_send_failed = False
+
+
 def send(handle, text):
     """Send `text` to a phone number or email over iMessage. Raises if osascript fails."""
-    subprocess.run(["osascript", "-e", SEND_SCRIPT, handle, text],
-                   check=True, capture_output=True, text=True, timeout=30)
+    global last_send_failed
+    try:
+        subprocess.run(["osascript", "-e", SEND_SCRIPT, handle, text],
+                       check=True, capture_output=True, text=True, timeout=30)
+    except Exception:
+        last_send_failed = True
+        raise
+    last_send_failed = False
 
 
 def connect():

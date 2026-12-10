@@ -4,7 +4,7 @@
     Authorization: Bearer <that app's token from .env>
     {"to": "alice", "text": "bob sent you a message in Pixel Game"}
 
-    GET  /health    "ok", for monitor-hub's Services list
+    GET  /health    "ok", or "issues: last send failed", for monitor-hub's Services list
 
 An app can only text names listed under it in contacts.json, never raw phone numbers.
 Each attempt is reported to catseye as a "notify" event (which app, which name, the result;
@@ -67,7 +67,8 @@ def report(app, name, result):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
-            return self.reply(200, "ok", "text/plain")
+            # Running but unable to send is "issues", not "ok". It clears on the next successful send.
+            return self.reply(200, "issues: last send failed" if imessage.last_send_failed else "ok", "text/plain")
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):

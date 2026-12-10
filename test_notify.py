@@ -4,12 +4,14 @@ Nothing here touches Messages, catseye, or the real contacts.json: each test get
 a fake report, throwaway tokens, and its own temp contacts file.
 """
 import json
+import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import imessage
 import notify
@@ -22,6 +24,7 @@ class NotifyTest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.sent, self.reported = [], []
         self.real = imessage.send, notify.report, notify.CONTACTS
+        imessage.last_send_failed = False
         imessage.send = lambda handle, text: self.sent.append((handle, text))
         notify.report = lambda app, name, result: self.reported.append((app, name, result))
         notify.CONTACTS = self.dir / "contacts.json"
@@ -82,6 +85,21 @@ class NotifyTest(unittest.TestCase):
 
     def test_health(self):
         self.assertEqual(self.open(urllib.request.Request(self.url + "/health")), (200, "ok"))
+
+    def test_health_shows_issues_after_a_failed_send_until_one_succeeds(self):
+        # The real send, with osascript faked: first it times out like Messages did, then it works.
+        imessage.send = self.real[0]
+        runs = [subprocess.TimeoutExpired("osascript", 30), None]
+        def fake_run(*args, **kwargs):
+            result = runs.pop(0)
+            if result:
+                raise result
+        health = urllib.request.Request(self.url + "/health")
+        with mock.patch.object(imessage.subprocess, "run", fake_run):
+            self.assertEqual(self.post({"to": "alice", "text": "hi"})[0], 502)
+            self.assertEqual(self.open(health), (200, "issues: last send failed"))
+            self.assertEqual(self.post({"to": "carol", "text": "hi"})[0], 200)
+            self.assertEqual(self.open(health), (200, "ok"))
 
     def test_every_attempt_is_reported_without_numbers_or_text(self):
         self.post({"to": "alice", "text": "secret words"})
