@@ -70,6 +70,13 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
         self.assertEqual(len(self.asked), 1)
 
+    def test_the_model_is_told_it_cannot_set_reminders_only_while_subroutiner_is_on(self):
+        bot.answer(None, MESSAGE, "carol", KEYS)
+        bot.answer(None, MESSAGE, "carol", dict(KEYS, subroutiner=""))
+        on, off = (asked[0] for asked in self.asked)
+        self.assertEqual(on, {"role": "system", "content": bot.SYSTEM_PROMPT + bot.NO_REMINDERS})
+        self.assertEqual(off, {"role": "system", "content": bot.SYSTEM_PROMPT})
+
     def test_the_model_answers_whenever_subroutiner_cannot(self):
         for answer in ((500, {"error": "broken"}), (401, {"error": "bad token"}), (200, b"not json"),
                        (200, {"reply": "   "}), (200, {"reply": ["not", "text"]}), (200, ["a list"])):

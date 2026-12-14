@@ -29,6 +29,13 @@ ENV_FILE = HERE.parent / "harness" / ".env"        # the model server's key
 OWN_ENV = HERE / ".env"                            # textbot's own tokens, one per app it works with
 CONTACTS = HERE / "contacts.json"
 SUBROUTINER = "http://127.0.0.1:8796/message"
+# Added to the model's instructions while subroutiner has the first look. A text that reaches the
+# model was NOT taken by subroutiner, so whatever it asked for, nothing was scheduled; the earlier
+# "Set #1: ..." replies in the conversation are subroutiner's, and the model must not copy them.
+NO_REMINDERS = ("\n\nYou cannot set reminders, alarms or scheduled texts, and you must never say you did. "
+                "A separate system sets them, and its confirmations in this conversation start with \"Set #\". "
+                "If this message asks for one, it was not set: say so, and ask them to send it again "
+                "in one message with what to send and when.")
 OFFER_SECONDS = 120              # subroutiner asks the model too, and gives up at 90 s itself
 MODEL = "Qwen3.8-27B-MLX-8bit"
 POLL_SECONDS = 2
@@ -156,7 +163,9 @@ def answer(db, message, name, keys):
         if reply:
             print(f"{name}: taken by subroutiner, {len(reply)} chars out")
         else:
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history(db, handle, rowid)
+            # With subroutiner on, the model is told it can't set reminders itself, so it never says it did.
+            system = SYSTEM_PROMPT + (NO_REMINDERS if keys.get("subroutiner") else "")
+            messages = [{"role": "system", "content": system}] + history(db, handle, rowid)
             reply = ask_model(messages, keys["base_url"], keys["api_key"])
             print(f"{name}: {len(messages) - 1} msgs in, {len(reply)} chars out")
         if not reply:
