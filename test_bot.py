@@ -1,0 +1,116 @@
+"""Tests for bot.py's first look for subroutiner. Run: python3 -m unittest test_bot
+
+Nothing here touches Messages, the model, catseye or the real subroutiner: each test gets a
+fake send, a fake model and a throwaway server standing in for subroutiner.
+"""
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import bot
+import imessage
+
+TOKEN = "test-token"
+KEYS = {"base_url": "http://model.invalid/v1", "api_key": "test-key", "subroutiner": TOKEN}
+MESSAGE = (41, "+15550001", "remind me at 9 to stretch")
+
+
+class FakeSubroutiner(BaseHTTPRequestHandler):
+    seen, answer = [], (200, {"reply": None})
+
+    def do_POST(self):
+        FakeSubroutiner.seen.append((self.path, self.headers["Authorization"],
+                                     json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+        status, body = FakeSubroutiner.answer
+        data = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class BotTest(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSubroutiner)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        FakeSubroutiner.seen, FakeSubroutiner.answer = [], (200, {"reply": None})
+        self.sent, self.reported, self.asked = [], [], []
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/message"
+
+        def model(messages, base_url, api_key):
+            self.asked.append(messages)
+            return "the model's answer"
+
+        for patch in (mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
+                      mock.patch.object(imessage, "send", lambda handle, text: self.sent.append((handle, text))),
+                      mock.patch.object(bot, "report", lambda name, data: self.reported.append((name, data["ok"]))),
+                      mock.patch.object(bot, "history", lambda db, handle, upto: [{"role": "user", "content": MESSAGE[2]}]),
+                      mock.patch.object(bot, "ask_model", model)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def test_a_text_subroutiner_takes_gets_its_reply_and_the_model_is_never_asked(self):
+        FakeSubroutiner.answer = (200, {"reply": 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.'})
+        bot.answer(None, MESSAGE, "carol", KEYS)
+        self.assertEqual(self.sent, [("+15550001", 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.')])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.reported, [("reply", True)])
+        # subroutiner is told the name and the text, never the number
+        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2]})])
+
+    def test_a_text_subroutiner_does_not_take_is_answered_by_the_model(self):
+        bot.answer(None, MESSAGE, "carol", KEYS)
+        self.assertEqual(self.sent, [("+15550001", "the model's answer")])
+        self.assertEqual(len(self.asked), 1)
+
+    def test_the_model_answers_whenever_subroutiner_cannot(self):
+        for answer in ((500, {"error": "broken"}), (401, {"error": "bad token"}), (200, b"not json"),
+                       (200, {"reply": "   "}), (200, {"reply": ["not", "text"]}), (200, ["a list"])):
+            FakeSubroutiner.answer = answer
+            self.assertIsNone(bot.offer("carol", "hi", TOKEN), answer)
+        with mock.patch.object(bot.offer, "__defaults__", ("http://127.0.0.1:9/message",)):   # nothing listens there: subroutiner is off
+            bot.answer(None, MESSAGE, "carol", KEYS)
+        self.assertEqual(self.sent, [("+15550001", "the model's answer")])
+
+    def test_with_no_token_nothing_is_offered(self):
+        bot.answer(None, MESSAGE, "carol", dict(KEYS, subroutiner=""))
+        self.assertEqual(FakeSubroutiner.seen, [])
+        self.assertEqual(self.sent, [("+15550001", "the model's answer")])
+
+    def test_a_failed_send_of_subroutiners_reply_is_reported_like_any_other(self):
+        FakeSubroutiner.answer = (200, {"reply": "Set #1."})
+
+        def broken(handle, text):
+            raise TimeoutError("Messages isn't answering")
+
+        with mock.patch.object(imessage, "send", broken), self.assertRaises(TimeoutError):
+            bot.answer(None, MESSAGE, "carol", KEYS)
+        self.assertEqual(self.reported, [("reply", False)])
+
+
+def body(text, marker=b""):
+    """An attributedBody blob holding `text`, the way Messages stores it."""
+    data = text.encode()
+    width = {b"": 0, b"\x81": 2, b"\x82": 4}[marker]
+    length = marker + len(data).to_bytes(width, "little") if marker else bytes([len(data)])
+    return b"\x04\x0bstreamtyped" + b"NSString" + b"\x01\x94\x84\x01+" + length + data + b"\x86\x84"
+
+
+class DecodeTest(unittest.TestCase):
+    def test_text_of_any_length_is_read_out_of_a_message_body(self):
+        self.assertEqual(imessage.decode_body(body("hello")), "hello")
+        self.assertEqual(imessage.decode_body(body("x" * 300, b"\x81")), "x" * 300)
+        self.assertEqual(imessage.decode_body(body("y" * 70000, b"\x82")), "y" * 70000)
+        self.assertIsNone(imessage.decode_body(b"no string in here"))
+        self.assertIsNone(imessage.decode_body(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

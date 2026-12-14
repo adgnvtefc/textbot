@@ -6,6 +6,9 @@ It answers only the people under "chat" in contacts.json ({"chat": {"name": "+15
 a phone number or an email each. The file is read again whenever messages arrive, so edits
 take effect without a restart. Logs say the name, never the number.
 
+Before the model answers a text, subroutiner gets the first look (see offer()): if the text asks
+for a reminder or a scheduled text, subroutiner sets it up and its reply is what gets sent.
+
     GET http://127.0.0.1:8766/health   "ok" while the loop is running, for monitor-hub's Services
 Each reply is reported to catseye as a "reply" event: whether it worked and how long it took
 (never who, never what was said).
@@ -21,8 +24,12 @@ from pathlib import Path
 
 import imessage
 
-ENV_FILE = Path(__file__).resolve().parent.parent / "harness" / ".env"
-CONTACTS = Path(__file__).resolve().parent / "contacts.json"
+HERE = Path(__file__).resolve().parent
+ENV_FILE = HERE.parent / "harness" / ".env"        # the model server's key
+OWN_ENV = HERE / ".env"                            # textbot's own tokens, one per app it works with
+CONTACTS = HERE / "contacts.json"
+SUBROUTINER = "http://127.0.0.1:8796/message"
+OFFER_SECONDS = 120              # subroutiner asks the model too, and gives up at 90 s itself
 MODEL = "Qwen3.8-27B-MLX-8bit"
 POLL_SECONDS = 2
 HISTORY = 20                     # how many recent messages the model sees
@@ -75,6 +82,28 @@ def ask_model(messages, base_url, api_key):
     return (choice["message"].get("content") or "").strip()
 
 
+def offer(name, text, token, url=SUBROUTINER):
+    """Give subroutiner the first look at a text. Returns the reply it wants sent, when the text
+    was for it (a reminder to set up, STOP, ...). Returns None when the text is ordinary chat, or
+    subroutiner is off or not answering: then the model answers as usual.
+
+    Only the sender's name and this one text are passed on, and whatever comes back can only go
+    to the person who just texted. `token` is the one textbot and subroutiner share
+    (NOTIFY_TOKEN_SUBROUTINER in .env); without it nothing is offered.
+    """
+    if not token:
+        return None
+    request = urllib.request.Request(url, data=json.dumps({"from": name, "text": text}).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=OFFER_SECONDS) as resp:
+            reply = json.load(resp).get("reply")
+    except Exception as e:      # off, slow, or a bad answer: never a reason not to reply
+        print(f"subroutiner didn't answer ({type(e).__name__}); answering as chat")
+        return None
+    return reply.strip() if isinstance(reply, str) and reply.strip() else None
+
+
 def report(name, data):
     """Send one event to catseye, in the background: catseye being slow or down never affects a reply."""
     body = json.dumps({"site": "textbot", "name": name, "data": data}).encode()
@@ -116,13 +145,20 @@ def start_health(port=HEALTH_PORT):
     return server
 
 
-def answer(db, handle, name, rowid, base_url, api_key):
-    """Ask the model and send its reply. Reports how it went to catseye, then re-raises any error."""
+def answer(db, message, name, keys):
+    """Reply to one text: with subroutiner's reply if it takes the text, otherwise the model's.
+    Reports how it went to catseye, then re-raises any error.
+    `message` is (rowid, handle, text); `keys` has the model server's "base_url" and "api_key", and the "subroutiner" token."""
+    rowid, handle, text = message
     started = time.monotonic()
     try:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history(db, handle, rowid)
-        reply = ask_model(messages, base_url, api_key)
-        print(f"{name}: {len(messages) - 1} msgs in, {len(reply)} chars out")
+        reply = offer(name, text, keys.get("subroutiner"))
+        if reply:
+            print(f"{name}: taken by subroutiner, {len(reply)} chars out")
+        else:
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history(db, handle, rowid)
+            reply = ask_model(messages, keys["base_url"], keys["api_key"])
+            print(f"{name}: {len(messages) - 1} msgs in, {len(reply)} chars out")
         if not reply:
             raise ValueError("the model returned an empty reply")
         imessage.send(handle, reply)
@@ -146,6 +182,8 @@ def main():
     base_url = os.environ.get("OMLX_BASE_URL") or env.get("OMLX_BASE_URL") or "http://127.0.0.1:8000/v1"
     if not api_key:
         sys.exit(f"no OMLX_API_KEY in the environment or {ENV_FILE}")
+    own = load_env(OWN_ENV) if OWN_ENV.exists() else {}
+    keys = {"base_url": base_url, "api_key": api_key, "subroutiner": own.get("NOTIFY_TOKEN_SUBROUTINER", "")}
 
     db = imessage.connect()
     last = imessage.latest_id(db)
@@ -153,7 +191,8 @@ def main():
         start_health()
     except OSError:
         sys.exit(f"port {HEALTH_PORT} is taken: is another bot.py already running?")
-    print(f"watching from message {last}; answering {sorted(allowed.values())}; health on 127.0.0.1:{HEALTH_PORT}")
+    print(f"watching from message {last}; answering {sorted(allowed.values())}; health on 127.0.0.1:{HEALTH_PORT}; "
+          f"subroutiner {'gets the first look' if keys['subroutiner'] else 'is off (no NOTIFY_TOKEN_SUBROUTINER in .env)'}")
     while True:
         last_tick = time.monotonic()
         new = imessage.new_messages(db, last)
@@ -168,7 +207,7 @@ def main():
             if not name or not text:
                 continue
             try:
-                answer(db, handle, name, rowid, base_url, api_key)
+                answer(db, (rowid, handle, text), name, keys)
             except Exception as e:          # log and skip; one bad message shouldn't kill the bot
                 # Errors can quote the number (a timed-out osascript prints its whole command), so swap in the name.
                 print(f"error on message {rowid}: {str(getattr(e, 'stderr', '') or e).replace(handle, name)}")

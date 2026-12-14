@@ -1,0 +1,18 @@
+# The tests hotel runs for textbot. `hotel test` runs the fast tier; `hotel test --full` runs everything.
+# The unit tests themselves live here (test_*.py); hotel only runs them.
+
+[hotel]
+on_fail = "block"
+max_attempts = 3
+
+[[suite]]
+name = "python-lint"    # shared: hotel's rules for Python
+tier = "fast"
+
+[[suite]]
+name = "unit"
+description = "notify's and the chatbot's unit tests pass on the Mac's own Python, with a fake send, model and subroutiner."
+tier = "fast"
+[[suite.check]]
+name = "unittest"
+run = "/usr/bin/python3 -m unittest -q"

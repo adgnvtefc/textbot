@@ -85,6 +85,10 @@ def conversation(db, handle, upto, limit):
     return [(from_me, text) for from_me, text in pairs if text]
 
 
+# In a typedstream, a length byte of 0x81 or 0x82 isn't the length: it says the length follows, in 2 or 4 bytes.
+LENGTH_IN_2_BYTES, LENGTH_IN_4_BYTES = 0x81, 0x82
+
+
 def decode_body(blob):
     """Pull the plain text out of an attributedBody blob (an Apple 'typedstream')."""
     if not blob:
@@ -94,8 +98,8 @@ def decode_body(blob):
         return None
     i += len(b"NSString") + 5          # skip the class header bytes, up to the '+' marker
     n = blob[i]; i += 1                # one length byte, or a marker for a longer length
-    if n == 0x81:
+    if n == LENGTH_IN_2_BYTES:
         n = int.from_bytes(blob[i:i + 2], "little"); i += 2
-    elif n == 0x82:
+    elif n == LENGTH_IN_4_BYTES:
         n = int.from_bytes(blob[i:i + 4], "little"); i += 4
     return blob[i:i + n].decode("utf-8", errors="replace")
