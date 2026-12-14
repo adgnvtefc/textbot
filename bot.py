@@ -1,6 +1,10 @@
 """textbot: an iMessage bot answered by a local Qwen model.
 
-Usage: python3 bot.py +15551234567 [more phone numbers or emails...]
+Usage: python3 bot.py
+
+It answers only the people under "chat" in contacts.json ({"chat": {"name": "+15551234567"}}),
+a phone number or an email each. The file is read again whenever messages arrive, so edits
+take effect without a restart. Logs say the name, never the number.
 
     GET http://127.0.0.1:8766/health   "ok" while the loop is running, for monitor-hub's Services
 Each reply is reported to catseye as a "reply" event: whether it worked and how long it took
@@ -18,6 +22,7 @@ from pathlib import Path
 import imessage
 
 ENV_FILE = Path(__file__).resolve().parent.parent / "harness" / ".env"
+CONTACTS = Path(__file__).resolve().parent / "contacts.json"
 MODEL = "Qwen3.8-27B-MLX-8bit"
 POLL_SECONDS = 2
 HISTORY = 20                     # how many recent messages the model sees
@@ -43,6 +48,11 @@ def load_env(path):
         if sep and not key.strip().startswith("#"):
             env[key.strip()] = value.strip().strip("'\"")
     return env
+
+
+def allowlist():
+    """{handle: name} for everyone under "chat" in contacts.json: the only people the bot answers."""
+    return {handle: name for name, handle in json.loads(CONTACTS.read_text()).get("chat", {}).items()}
 
 
 def history(db, handle, upto):
@@ -106,13 +116,13 @@ def start_health(port=HEALTH_PORT):
     return server
 
 
-def answer(db, handle, rowid, base_url, api_key):
+def answer(db, handle, name, rowid, base_url, api_key):
     """Ask the model and send its reply. Reports how it went to catseye, then re-raises any error."""
     started = time.monotonic()
     try:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history(db, handle, rowid)
         reply = ask_model(messages, base_url, api_key)
-        print(f"{handle}: {len(messages) - 1} msgs in, {len(reply)} chars out")
+        print(f"{name}: {len(messages) - 1} msgs in, {len(reply)} chars out")
         if not reply:
             raise ValueError("the model returned an empty reply")
         imessage.send(handle, reply)
@@ -125,9 +135,12 @@ def answer(db, handle, rowid, base_url, api_key):
 
 def main():
     global last_tick
-    allowed = set(sys.argv[1:])
+    try:
+        allowed = allowlist()
+    except (OSError, ValueError) as e:
+        sys.exit(f"can't read {CONTACTS}: {e}")
     if not allowed:
-        sys.exit("usage: python3 bot.py <phone-or-email> [...]")
+        sys.exit(f'no one to answer: add {{"chat": {{"name": "+15551234567"}}}} to {CONTACTS}')
     env = load_env(ENV_FILE)
     api_key = os.environ.get("OMLX_API_KEY") or env.get("OMLX_API_KEY")
     base_url = os.environ.get("OMLX_BASE_URL") or env.get("OMLX_BASE_URL") or "http://127.0.0.1:8000/v1"
@@ -140,17 +153,25 @@ def main():
         start_health()
     except OSError:
         sys.exit(f"port {HEALTH_PORT} is taken: is another bot.py already running?")
-    print(f"watching from message {last}; answering {sorted(allowed)}; health on 127.0.0.1:{HEALTH_PORT}")
+    print(f"watching from message {last}; answering {sorted(allowed.values())}; health on 127.0.0.1:{HEALTH_PORT}")
     while True:
         last_tick = time.monotonic()
-        for rowid, handle, text in imessage.new_messages(db, last):
+        new = imessage.new_messages(db, last)
+        if new:
+            try:
+                allowed = allowlist()       # picks up edits; a half-saved file keeps the last good list
+            except (OSError, ValueError) as e:
+                print(f"can't read {CONTACTS.name}, still using the last allowlist: {e}")
+        for rowid, handle, text in new:
             last = rowid                    # advance even when we skip, so nothing repeats
-            if handle not in allowed or not text:
+            name = allowed.get(handle)
+            if not name or not text:
                 continue
             try:
-                answer(db, handle, rowid, base_url, api_key)
+                answer(db, handle, name, rowid, base_url, api_key)
             except Exception as e:          # log and skip; one bad message shouldn't kill the bot
-                print(f"error on message {rowid}: {getattr(e, 'stderr', '') or e}")
+                # Errors can quote the number (a timed-out osascript prints its whole command), so swap in the name.
+                print(f"error on message {rowid}: {str(getattr(e, 'stderr', '') or e).replace(handle, name)}")
         time.sleep(POLL_SECONDS)
 
 
