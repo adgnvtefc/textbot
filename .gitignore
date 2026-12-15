@@ -1,8 +1,9 @@
-# Private: the token, real phone numbers, and your own system prompt.
+# Private: the token, real phone numbers, your own system prompt, and the notes on conversations.
 # The repo has .env.example and contacts.example.json to show their shape.
 .env
 contacts.json
 system_prompt.txt
+notes.jsonl
 
 # Python and macOS clutter
 __pycache__/

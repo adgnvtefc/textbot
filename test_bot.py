@@ -9,8 +9,12 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+import tempfile
+from pathlib import Path
+
 import bot
 import imessage
+import notes
 
 TOKEN = "test-token"
 KEYS = {"base_url": "http://model.invalid/v1", "api_key": "test-key", "subroutiner": TOKEN}
@@ -46,7 +50,8 @@ class BotTest(unittest.TestCase):
             self.asked.append(messages)
             return "the model's answer"
 
-        for patch in (mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
+        for patch in (mock.patch.object(notes, "FILE", Path(tempfile.mkdtemp()) / "notes.jsonl"),     # never the real notes
+                      mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
                       mock.patch.object(imessage, "send", lambda handle, text: self.sent.append((handle, text))),
                       mock.patch.object(bot, "report", lambda name, data: self.reported.append((name, data["ok"]))),
                       mock.patch.object(bot, "history", lambda db, handle, upto: [{"role": "user", "content": MESSAGE[2]}]),
@@ -63,7 +68,20 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(self.reported, [("reply", True)])
         # subroutiner is told the name and the text, never the number
-        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2]})])
+        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2], "recent": []})])
+
+    def test_each_answer_leaves_a_note_and_the_next_text_carries_the_latest_notes(self):
+        FakeSubroutiner.answer = (200, {"reply": "Not set yet. #3: ...", "note": {"category": "proposed", "reminder": 3, "session": "s-3", "words": "dropped"}})
+        bot.answer(None, MESSAGE, "carol", KEYS)
+        FakeSubroutiner.answer = (200, {"reply": None, "note": {"category": "chat"}})
+        bot.answer(None, (42, "+15550001", "yes"), "carol", KEYS)
+        bot.answer(None, (43, "+15550002", "hi"), "dave", KEYS)
+        kept = [{key: note[key] for key in note if key != "at"} for note in notes.recent("carol")]
+        self.assertEqual(kept, [{"who": "carol", "rowid": 41, "category": "proposed", "reminder": 3, "session": "s-3"},     # no words, nothing extra
+                                {"who": "carol", "rowid": 42, "category": "chat"}])                                  # the model's own answer
+        self.assertEqual([n["category"] for n in FakeSubroutiner.seen[1][2]["recent"]], ["proposed"])     # "yes" arrived with the note on the draft
+        self.assertEqual(FakeSubroutiner.seen[2][2]["recent"], [])                                        # and nobody gets another person's notes
+        self.assertEqual(notes.FILE.stat().st_mode & 0o777, 0o600)
 
     def test_a_text_subroutiner_does_not_take_is_answered_by_the_model(self):
         bot.answer(None, MESSAGE, "carol", KEYS)
@@ -81,7 +99,7 @@ class BotTest(unittest.TestCase):
         for answer in ((500, {"error": "broken"}), (401, {"error": "bad token"}), (200, b"not json"),
                        (200, {"reply": "   "}), (200, {"reply": ["not", "text"]}), (200, ["a list"])):
             FakeSubroutiner.answer = answer
-            self.assertIsNone(bot.offer("carol", "hi", TOKEN), answer)
+            self.assertEqual(bot.offer("carol", "hi", TOKEN), (None, None), answer)
         with mock.patch.object(bot.offer, "__defaults__", ("http://127.0.0.1:9/message",)):   # nothing listens there: subroutiner is off
             bot.answer(None, MESSAGE, "carol", KEYS)
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
