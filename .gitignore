@@ -4,6 +4,8 @@
 contacts.json
 system_prompt.txt
 notes.jsonl
+chats.json
+agents/
 
 # Python and macOS clutter
 __pycache__/

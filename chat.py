@@ -1,0 +1,106 @@
+"""The chatbot's conversation with each person, kept and run by orchestra.
+
+Each person has a symphony in orchestra, named after them. It is the same one subroutiner keeps
+their reminders in: each reminder is a session there, and their chat is one more, long-lived
+session. orchestra runs the model and keeps the conversation; this file only asks, over HTTP to
+its always-on gateway (port 8001). Nothing in textbot calls a model any other way.
+
+    write_agent(prompt)   at start: hand orchestra the chatbot's instructions, as agents/chat.md
+    reply(name, text)     the model's answer to a text, as one turn of that person's chat session
+    saw(name, text, said) tell the chat session about an exchange subroutiner handled, with no model call
+
+Which session is whose is kept in chats.json beside this file (private: gitignored, this account
+only). A person gets a fresh session when they have none yet, or when the instructions changed
+since theirs began: orchestra fixes a session's instructions when it starts.
+"""
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import quote
+
+HERE = Path(__file__).resolve().parent
+URL = os.environ.get("ORCHESTRA_URL", "http://127.0.0.1:8001")
+# The name orchestra files the symphony under. It is subroutiner's, because a person's chat lives
+# in the same symphony as their reminders, and subroutiner made that symphony first.
+APP = os.environ.get("ORCHESTRA_APP", "subroutiner")
+AGENT = "chat"
+AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # written by write_agent(); private, like system_prompt.txt
+CHATS = HERE / "chats.json"                      # {name: {"session": its id, "prompt": the instructions it began with}}
+MODEL = "Qwen3.8-27B-MLX-8bit"
+MAX_TOKENS = 4000        # a cap on each answer, thinking included: a model that thinks without end stops here
+TURN_SECONDS, QUICK_SECONDS = 300, 30
+NOT_FOUND = 404
+# Said by whichever of textbot and subroutiner meets a person first; orchestra shows it to every session.
+CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
+             "and each reminder subroutiner sends them is another.\n")
+
+
+def write_agent(prompt):
+    """Write the chatbot's agent file for orchestra: its settings, then its instructions.
+    Returns a short fingerprint of it, so reply() can tell when the instructions have changed."""
+    text = (f"---\nmodel: {MODEL}\ntemperature: null\nmax_steps: 1\nmax_tokens: {MAX_TOKENS}\n---\n"
+            f"{prompt.strip()}\n")
+    AGENT_FILE.parent.mkdir(exist_ok=True)
+    write(AGENT_FILE, text)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def reply(name, text, key, prompt):
+    """The model's answer to `text` from `name`: one more turn of their chat session, or the
+    first turn of a new one. `key` is the model server's key; `prompt` is write_agent()'s
+    fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing)."""
+    mine, result = chats().get(name), None
+    if mine and mine["prompt"] == prompt:
+        try:
+            result = post(f"{sessions(name)}/{mine['session']}/turns", {"message": text}, key, TURN_SECONDS)
+        except urllib.error.HTTPError as e:
+            if e.code != NOT_FOUND:      # 404: orchestra no longer has that session, so begin again
+                raise
+    if result is None:
+        post(f"/{APP}/symphonies", {"name": name, "agents": [AGENT], "conductor": CONDUCTOR.format(name=name)}, key, QUICK_SECONDS)
+        result = post(sessions(name), {"agent": AGENT, "project": str(HERE), "message": text}, key, TURN_SECONDS)
+        write(CHATS, json.dumps({**chats(), name: {"session": result["session"], "prompt": prompt}}, indent=1) + "\n")
+    answer = (result.get("answer") or "").strip()
+    if result.get("outcome") != "answered" or not answer:
+        raise ValueError(f"the model gave no answer to send ({result.get('outcome')})")
+    return answer
+
+
+def saw(name, text, said, key):
+    """Tell the person's chat session about a text subroutiner answered, so the chat still makes
+    sense afterwards ("thanks!"). Added as a note: no model call. Does nothing if they have no
+    chat session yet, and never raises: the reply has already gone out."""
+    mine = chats().get(name)
+    if not mine:
+        return
+    try:
+        post(f"{sessions(name)}/{mine['session']}/notes",
+             {"text": f'(They texted: "{text}". The reminder system, not you, answered: "{said}")'}, key, QUICK_SECONDS)
+    except Exception as e:
+        print(f"couldn't note a reminder exchange in {name}'s chat ({type(e).__name__})")
+
+
+def sessions(name):
+    return f"/{APP}/symphonies/{quote(name, safe='')}/sessions"
+
+
+def chats():
+    return json.loads(CHATS.read_text()) if CHATS.exists() else {}
+
+
+def post(path, body, key, seconds):
+    request = urllib.request.Request(URL + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(request, timeout=seconds) as response:
+        return json.load(response)
+
+
+def write(path, text):
+    """Replace a private file whole. Only this account can read it."""
+    tmp = path.with_name(path.name + ".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(text)
+    os.replace(tmp, path)

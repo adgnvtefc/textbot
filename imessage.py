@@ -34,17 +34,6 @@ ORDER BY m.ROWID
 """
 
 # The last N messages of the 1:1 chat with one handle, both directions, newest first.
-CONVERSATION = """
-SELECT m.is_from_me, m.text, m.attributedBody
-FROM message m
-JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-JOIN chat c ON c.ROWID = cmj.chat_id
-WHERE c.chat_identifier = ? AND m.ROWID <= ? AND m.associated_message_type = 0
-ORDER BY m.ROWID DESC
-LIMIT ?
-"""
-
-
 # Whether this process's last send failed. Each service's /health reads it: Messages can stop
 # sending while everything keeps running (it did for a week in Nov 2026), and that should show.
 last_send_failed = False
@@ -76,13 +65,6 @@ def new_messages(db, after):
     """[(rowid, handle, text)] received in 1:1 chats after `after`. text can be None."""
     return [(rowid, handle, text or decode_body(body))
             for rowid, handle, text, body in db.execute(NEW_MESSAGES, (after,)).fetchall()]
-
-
-def conversation(db, handle, upto, limit):
-    """[(from_me, text)] for the last `limit` messages with `handle`, oldest first."""
-    rows = db.execute(CONVERSATION, (handle, upto, limit)).fetchall()
-    pairs = [(bool(from_me), text or decode_body(body)) for from_me, text, body in reversed(rows)]
-    return [(from_me, text) for from_me, text in pairs if text]
 
 
 # In a typedstream, a length byte of 0x81 or 0x82 isn't the length: it says the length follows, in 2 or 4 bytes.
