@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,7 +42,7 @@ TURN_SECONDS, PHOTO_SECONDS, QUICK_SECONDS = 300, 90, 30
 # instructions when it starts, so only new instructions are a reason to begin anyone's chat again.
 BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\n"
 NOT_FOUND = 404
-ARTIFACT = "artifact: "     # how a line that stands for a photo begins (orchestra writes them: keep_photo)
+ARTIFACT = re.compile(r"artifact: [a-z]+ [a-z0-9]{6}: \S.*")     # a line that stands for a photo (orchestra writes them: keep_photo)
 # Said by whichever of textbot and subroutiner meets a person first; orchestra shows it to every session.
 CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
              "and each reminder subroutiner sends them is another.\n")
@@ -105,8 +106,8 @@ def saw(name, text, said, key):
     if not mine:
         return
     lines = text.split("\n")
-    photos = [line for line in lines if line.startswith(ARTIFACT)]
-    words = " ".join(line for line in lines if not line.startswith(ARTIFACT))
+    photos = [line for line in lines if ARTIFACT.fullmatch(line)]
+    words = "\n".join(line for line in lines if not ARTIFACT.fullmatch(line))
     sent = f'(They texted: "{words}"' + ("".join(f"\n{line}" for line in photos) + "\n" if photos else ". ")
     try:
         post(f"{sessions(name)}/{mine['session']}/notes",

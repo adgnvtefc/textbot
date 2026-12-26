@@ -118,6 +118,9 @@ class ChatTest(unittest.TestCase):
         chat.saw("carol", "remind me to buy this\nartifact: photo e23kgl: a red apple", "Not set yet. #2", KEY)
         self.assertEqual(FakeGateway.seen[-1][2], {"text": '(They texted: "remind me to buy this"\nartifact: photo e23kgl: a red apple\n'
                                                            'The reminder system, not you, answered: "Not set yet. #2")'})     # the photo's line stays whole
+        chat.saw("carol", "two lines\nartifact: my own words, not a photo's line", "Listed.", KEY)
+        self.assertEqual(FakeGateway.seen[-1][2], {"text": '(They texted: "two lines\nartifact: my own words, not a photo\'s line". '
+                                                           'The reminder system, not you, answered: "Listed.")'})          # only a real line is lifted out
         FakeGateway.missing = {"chat-1"}
         chat.saw("carol", "yes", "Set. #1", KEY)                               # orchestra refusing never raises: the reply already went out
 

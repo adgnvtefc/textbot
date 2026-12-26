@@ -4,6 +4,7 @@ Reading needs Full Disk Access for the app that runs the script. Sending only ne
 permission to control Messages, which macOS asks for the first time.
 """
 import sqlite3
+import time
 import subprocess
 from pathlib import Path
 
@@ -42,6 +43,8 @@ WHERE j.message_id = ?
 ORDER BY a.ROWID
 """
 PLACEHOLDER = "\ufffc"     # what Messages puts in a message's text where an attachment sits
+ATTACHMENT_TRIES = 5        # looks, a second apart, for attachments the message's text says are there
+UNOPENED = "(They sent an attachment with no words. It isn't a photo you can be shown, so it couldn't be opened.)"
 PICTURES = (".heic", ".heif", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp")     # for an attachment with no type given
 
 # Whether this process's last send failed. Each service's /health reads it: Messages can stop
@@ -73,9 +76,18 @@ def latest_id(db):
 
 def new_messages(db, after):
     """[(rowid, handle, text, photos)] received in 1:1 chats after `after`. text is the words
-    typed, or None when there are none; photos is the paths of the pictures sent with them."""
-    return [(rowid, handle, words(text or decode_body(body)), photos(db, rowid))
-            for rowid, handle, text, body in db.execute(NEW_MESSAGES, (after,)).fetchall()]
+    typed, or None when there are none; photos is the paths of the pictures sent with them.
+    A message that is only an attachment textbot can't use (a video, a voice note, a file, or
+    a picture whose record never showed up) gets UNOPENED as its text, so it is still answered."""
+    found = []
+    for rowid, handle, text, body in db.execute(NEW_MESSAGES, (after,)).fetchall():
+        raw = text or decode_body(body) or ""
+        pictures = photos(db, rowid, raw.count(PLACEHOLDER))
+        said = words(raw)
+        if said is None and not pictures and PLACEHOLDER in raw:
+            said = UNOPENED
+        found.append((rowid, handle, said, pictures))
+    return found
 
 
 def words(text):
@@ -83,17 +95,27 @@ def words(text):
     return (text or "").replace(PLACEHOLDER, "").strip() or None
 
 
-def photos(db, rowid):
+def photos(db, rowid, expected=0):
     """Where Messages keeps the pictures that came with message `rowid`, in order. Other kinds of
     attachment (a video, a voice note, a link's preview) are left out. A picture is one whose
     type says image, or, when Messages gives no type, whose file name ends like one. A picture
     Messages has no file for yet is "" here, so the person is still told it couldn't be opened.
-    A chat.db without the attachment tables gives none, with a line in the log, and never stops the bot."""
-    try:
-        rows = db.execute(ATTACHMENTS, (rowid,)).fetchall()
-    except sqlite3.OperationalError as e:
-        print(f"can't read attachments from chat.db ({e}): photos are skipped")
-        return []
+
+    `expected`: how many attachments the message's text has a mark for. If fewer are on record
+    yet (Messages can still be writing them), or the database is busy, this looks again, once a
+    second, up to ATTACHMENT_TRIES times. A chat.db without the attachment tables gives none.
+    Nothing here stops the bot: what can't be read is said in the log and skipped."""
+    rows = []
+    for attempt in range(ATTACHMENT_TRIES):
+        try:
+            rows = db.execute(ATTACHMENTS, (rowid,)).fetchall()
+        except sqlite3.OperationalError as e:
+            print(f"can't read attachments from chat.db ({e})")
+            if "no such" in str(e):     # a table or column that isn't there won't appear by waiting
+                return []
+        if len(rows) >= expected or attempt == ATTACHMENT_TRIES - 1:
+            break
+        time.sleep(1)
     return [name or "" for name, kind in rows
             if (kind or "").startswith("image/") or (not kind and (name or "").lower().endswith(PICTURES))]
 

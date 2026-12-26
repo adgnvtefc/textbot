@@ -87,7 +87,34 @@ class ReadingTest(unittest.TestCase):
     def test_a_database_without_attachment_tables_still_gives_the_words(self):
         db = database(with_attachments=False)
         message(db, 7, "hello")
-        self.assertEqual(imessage.new_messages(db, 0), [(7, "person@example.com", "hello", [])])
+        message(db, 8, "\ufffc")      # something was attached, and it can't be read: still answered
+        self.assertEqual(imessage.new_messages(db, 0), [(7, "person@example.com", "hello", []),
+                                                        (8, "person@example.com", imessage.UNOPENED, [])])
+
+    def test_an_attachment_that_isnt_a_photo_and_has_no_words_is_still_answered(self):
+        db = database()
+        message(db, 9, "\ufffc", [("clip.mov", "video/quicktime")])
+        message(db, 10, "\ufffcwatch this", [("clip.mov", "video/quicktime")])
+        self.assertEqual(imessage.new_messages(db, 0), [(9, "person@example.com", imessage.UNOPENED, []),
+                                                        (10, "person@example.com", "watch this", [])])
+
+    def test_a_photo_whose_record_shows_up_a_moment_after_its_message_is_waited_for(self):
+        db = database()
+        message(db, 11, "\ufffc")     # the message is there; Messages hasn't recorded its photo yet
+        naps = []
+
+        def nap(seconds):
+            naps.append(seconds)
+            if len(naps) == 2:        # on the second look it has
+                db.execute("INSERT INTO attachment VALUES (110, '~/a/IMG_9.HEIC', 'image/heic')")
+                db.execute("INSERT INTO message_attachment_join VALUES (11, 110)")
+
+        with unittest.mock.patch.object(imessage.time, "sleep", nap):
+            self.assertEqual(imessage.new_messages(db, 0), [(11, "person@example.com", None, ["~/a/IMG_9.HEIC"])])
+            self.assertEqual(naps, [1, 1])
+            message(db, 12, "\ufffc")  # one that never shows up: given up on after ATTACHMENT_TRIES looks, and still answered
+            self.assertEqual(imessage.new_messages(db, 11), [(12, "person@example.com", imessage.UNOPENED, [])])
+            self.assertEqual(len(naps), 2 + imessage.ATTACHMENT_TRIES - 1)
 
 
 class JpegTest(unittest.TestCase):

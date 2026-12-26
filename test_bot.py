@@ -187,6 +187,12 @@ class PhotosTest(Fakes, unittest.TestCase):
         self.assertEqual(self.asked[1][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
         self.assertEqual(len(self.sent), 2)
 
+    def test_each_slow_step_of_an_answer_tells_health_the_bot_is_alive(self):
+        beats = []
+        with mock.patch.object(bot, "alive", lambda: beats.append(len(self.kept))):
+            bot.answer((56, "+15550001", "two", ["~/a/1.jpg", "~/a/2.jpg"]), "carol", KEYS)
+        self.assertEqual(beats, [1, 2, 2])      # after each photo, and after subroutiner's look
+
     def test_a_text_with_no_photo_is_passed_on_as_it_was(self):
         self.assertEqual(bot.with_photos("carol", "hello", [], "test-key"), "hello")
         self.assertEqual(self.kept, [])

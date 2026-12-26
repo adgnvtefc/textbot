@@ -46,14 +46,14 @@ NO_REMINDERS = ("\n\nYou cannot set reminders, alarms or scheduled texts, and yo
                 "A separate reminder system sets them. Its answers appear in this conversation in parentheses, "
                 "marked as not yours; never write one yourself. If this message asks for a reminder, it was "
                 "not set: say so, and ask them to send it again in one message with what to send and when.")
-OFFER_SECONDS = 120              # subroutiner asks the model too, and gives up at 90 s itself
+OFFER_SECONDS = 180              # subroutiner asks the model too: its sorting gives up at 60 s and its agent's turn at 100 s, so it answers first
 POLL_SECONDS = 2
 HISTORY = 20                     # how many of a person's latest notes subroutiner is given
 MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
 NO_WORDS = "(They sent a photo with no words.)"
 UNREADABLE = "(They sent a photo that couldn't be opened.)"
 HEALTH_PORT = 8766
-STALE_SECONDS = 600              # healthy if the loop ran this recently (a photo can take 90 s, subroutiner's look 120 s, then a chat turn 300 s)
+STALE_SECONDS = 700              # healthy if the bot got somewhere this recently. The longest single step: a chat turn (300 s) that has to begin again (30 s, then 300 s)
 CATSEYE = "http://127.0.0.1:8790/v1/e"
 last_tick = time.monotonic()     # when the loop last went round; /health reads it
 
@@ -112,6 +112,13 @@ def offer(name, text, token, url=SUBROUTINER):
     return (reply.strip(), note) if isinstance(reply, str) and reply.strip() else (None, None)
 
 
+def alive():
+    """The bot just got somewhere: /health counts from here. Called each time round the loop and
+    after each slow step of an answer, so a long answer isn't taken for a stuck bot."""
+    global last_tick
+    last_tick = time.monotonic()
+
+
 def with_photos(name, text, pictures, key):
     """The text as subroutiner and the model get it: the person's words, then one line for each
     photo they sent with them. `pictures`: where Messages keeps the photos (imessage.photos).
@@ -127,6 +134,7 @@ def with_photos(name, text, pictures, key):
         except Exception as e:      # only the error's type: its words can hold a path or what a server said
             print(f"{name}: a photo couldn't be kept ({type(e).__name__})")
             lines.append(UNREADABLE)
+        alive()
     if len(pictures) > MAX_PHOTOS:
         lines.append(f"(And {len(pictures) - MAX_PHOTOS} more that weren't looked at: {MAX_PHOTOS} photos at a time is the most.)")
     return "\n".join([text or NO_WORDS, *lines])
@@ -184,6 +192,7 @@ def answer(message, name, keys):
     try:
         text = with_photos(name, text, pictures, keys["api_key"])
         reply, note = offer(name, text, keys.get("subroutiner"))
+        alive()
         taken = bool(reply)
         if not taken:
             reply, note = chat.reply(name, text, keys["api_key"], keys["prompt"]), {"category": "chat"}
@@ -200,7 +209,6 @@ def answer(message, name, keys):
 
 
 def main():
-    global last_tick
     try:
         allowed = allowlist()
     except (OSError, ValueError) as e:
@@ -224,7 +232,7 @@ def main():
     print(f"watching from message {last}; answering {sorted(allowed.values())} through orchestra at {chat.URL}; health on 127.0.0.1:{HEALTH_PORT}; "
           f"subroutiner {'gets the first look' if keys['subroutiner'] else 'is off (no NOTIFY_TOKEN_SUBROUTINER in .env)'}")
     while True:
-        last_tick = time.monotonic()
+        alive()
         new = imessage.new_messages(db, last)
         if new:
             try:
