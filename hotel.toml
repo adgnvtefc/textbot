@@ -4,6 +4,9 @@
 [hotel]
 on_fail = "block"
 max_attempts = 3
+# The real services textbot talks to or is: orchestra's gateway, its own notify service and
+# chatbot, catseye's collector and subroutiner. No test may connect to them.
+live_ports = [8001, 8765, 8766, 8790, 8796]
 
 [[suite]]
 name = "python-lint"    # shared: hotel's rules for Python
