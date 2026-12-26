@@ -3,6 +3,8 @@
 Nothing here reaches orchestra or a model: a throwaway server stands in for orchestra's gateway,
 and the files chat.py keeps (chats.json, the agent file) go in a temp folder.
 """
+import base64
+import hashlib
 import json
 import tempfile
 import threading
@@ -30,6 +32,8 @@ class FakeGateway(BaseHTTPRequestHandler):
             status, result = 200, {"name": body["name"], "created": True}
         elif self.path.endswith("/notes"):
             status, result = 200, {"session": "noted"}
+        elif self.path.endswith("/photos"):
+            status, result = 200, {"id": "e23kgl", "description": "a red apple", "line": "artifact: photo e23kgl: a red apple"}
         else:
             status, result = 200, FakeGateway.answers.pop(0)
         data = json.dumps(result).encode()
@@ -114,15 +118,30 @@ class ChatTest(unittest.TestCase):
         FakeGateway.missing = {"chat-1"}
         chat.saw("carol", "yes", "Set. #1", KEY)                               # orchestra refusing never raises: the reply already went out
 
-    def test_the_agent_file_holds_the_settings_and_the_instructions_and_its_fingerprint_follows_them(self):
+    def test_the_agent_file_holds_the_settings_and_the_instructions_and_its_fingerprint_follows_the_instructions(self):
         first = chat.write_agent("Be kind.\n")
         text = chat.AGENT_FILE.read_text()
         self.assertTrue(text.startswith("---\nmodel: "))
         self.assertTrue(text.endswith("---\nBe kind.\n"))
         self.assertIn(f"max_tokens: {chat.MAX_TOKENS}\n", text)
+        self.assertIn(f"max_steps: {chat.MAX_STEPS}\ntools:\n  - retrieve_photo\n---\n", text.replace(f"max_tokens: {chat.MAX_TOKENS}\n", ""))
         self.assertEqual(chat.AGENT_FILE.stat().st_mode & 0o777, 0o600)
         self.assertEqual(chat.write_agent("Be kind.\n"), first)
         self.assertNotEqual(chat.write_agent("Be brief."), first)
+
+    def test_a_change_of_settings_alone_never_begins_anyones_chat_again(self):
+        # What write_agent() returned before photos (2026-12-18), spelled out: chats that began then must carry on.
+        before = hashlib.sha256(b"---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\nBe kind.\n").hexdigest()[:12]
+        self.assertEqual(chat.write_agent("Be kind.\n"), before)
+        with mock.patch.object(chat, "MAX_STEPS", 9), mock.patch.object(chat, "MAX_TOKENS", 123):
+            self.assertEqual(chat.write_agent("Be kind.\n"), before)
+
+    def test_a_photo_is_handed_to_orchestra_for_the_persons_symphony_and_its_line_comes_back(self):
+        self.assertEqual(chat.keep_photo("carol", b"\xff\xd8\xffjpeg", KEY), "artifact: photo e23kgl: a red apple")
+        (opened, _, made), (path, key, body) = FakeGateway.seen
+        self.assertEqual((opened, made["name"], made["agents"]), (BASE, "carol", ["chat"]))     # their symphony is there first
+        self.assertEqual((path, key), (f"{BASE}/carol/photos", f"Bearer {KEY}"))
+        self.assertEqual(body, {"image": base64.b64encode(b"\xff\xd8\xffjpeg").decode(), "model": chat.MODEL})
 
 
 if __name__ == "__main__":

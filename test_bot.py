@@ -16,10 +16,11 @@ import bot
 import chat
 import imessage
 import notes
+import photos
 
 TOKEN = "test-token"
 KEYS = {"api_key": "test-key", "subroutiner": TOKEN, "prompt": "p1"}
-MESSAGE = (41, "+15550001", "remind me at 9 to stretch")
+MESSAGE = (41, "+15550001", "remind me at 9 to stretch", [])
 
 
 class FakeSubroutiner(BaseHTTPRequestHandler):
@@ -39,7 +40,9 @@ class FakeSubroutiner(BaseHTTPRequestHandler):
         pass
 
 
-class BotTest(unittest.TestCase):
+class Fakes:
+    """What every test here starts with: a fake subroutiner, send, chat and catseye, and throwaway notes."""
+
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSubroutiner)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -62,6 +65,8 @@ class BotTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
+
+class BotTest(Fakes, unittest.TestCase):
     def test_a_text_subroutiner_takes_gets_its_reply_and_the_model_is_never_asked(self):
         FakeSubroutiner.answer = (200, {"reply": 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.'})
         bot.answer(MESSAGE, "carol", KEYS)
@@ -76,8 +81,8 @@ class BotTest(unittest.TestCase):
         FakeSubroutiner.answer = (200, {"reply": "Not set yet. #3: ...", "note": {"category": "proposed", "reminder": 3, "session": "s-3", "words": "dropped"}})
         bot.answer(MESSAGE, "carol", KEYS)
         FakeSubroutiner.answer = (200, {"reply": None, "note": {"category": "chat"}})
-        bot.answer((42, "+15550001", "yes"), "carol", KEYS)
-        bot.answer((43, "+15550002", "hi"), "dave", KEYS)
+        bot.answer((42, "+15550001", "yes", []), "carol", KEYS)
+        bot.answer((43, "+15550002", "hi", []), "dave", KEYS)
         kept = [{key: note[key] for key in note if key != "at"} for note in notes.recent("carol")]
         self.assertEqual(kept, [{"who": "carol", "rowid": 41, "category": "proposed", "reminder": 3, "session": "s-3"},     # no words, nothing extra
                                 {"who": "carol", "rowid": 42, "category": "chat"}])                                  # the model's own answer
@@ -126,6 +131,65 @@ class BotTest(unittest.TestCase):
         with mock.patch.object(imessage, "send", broken), self.assertRaises(TimeoutError):
             bot.answer(MESSAGE, "carol", KEYS)
         self.assertEqual(self.reported, [("reply", False)])
+
+
+class PhotosTest(Fakes, unittest.TestCase):
+    """A photo sent with a text: orchestra keeps it, and its line goes under the person's words."""
+
+    def setUp(self):
+        super().setUp()
+        self.kept = []
+
+        def keep(name, jpeg, key):
+            self.kept.append((name, jpeg, key))
+            return f"artifact: photo abc{len(self.kept):03}: a made-up photo"
+
+        for patch in (mock.patch.object(photos, "jpeg", lambda path: b"jpeg of " + path.encode()),
+                      mock.patch.object(chat, "keep_photo", keep)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_photos_line_goes_under_the_words_to_subroutiner_and_then_to_the_chat(self):
+        bot.answer((50, "+15550001", "what is this?", ["~/a/IMG_1.HEIC"]), "carol", KEYS)
+        text = "what is this?\nartifact: photo abc001: a made-up photo"
+        self.assertEqual(self.kept, [("carol", b"jpeg of ~/a/IMG_1.HEIC", "test-key")])     # kept under the name, with the gateway's key
+        self.assertEqual(FakeSubroutiner.seen[0][2]["text"], text)
+        self.assertEqual(self.asked, [("carol", text, "test-key", "p1")])
+        self.assertEqual(self.sent, [("+15550001", "the model's answer")])
+
+    def test_a_reminder_made_from_a_photo_is_noted_in_the_chat_with_its_line(self):
+        FakeSubroutiner.answer = (200, {"reply": "Not set yet. #2: ..."})
+        bot.answer((51, "+15550001", "remind me to buy this at 9", ["~/a/IMG_2.HEIC"]), "carol", KEYS)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.noted, [("carol", "remind me to buy this at 9\nartifact: photo abc001: a made-up photo", "Not set yet. #2: ...")])
+
+    def test_a_photo_with_no_words_still_gets_an_answer(self):
+        bot.answer((52, "+15550001", None, ["~/a/IMG_3.HEIC"]), "carol", KEYS)
+        self.assertEqual(self.asked[0][1], f"{bot.NO_WORDS}\nartifact: photo abc001: a made-up photo")
+        self.assertEqual(self.sent, [("+15550001", "the model's answer")])
+
+    def test_several_photos_each_get_a_line_in_order_and_only_the_first_four_are_looked_at(self):
+        bot.answer((53, "+15550001", "compare", [f"~/a/{n}.jpg" for n in range(6)]), "carol", KEYS)
+        lines = self.asked[0][1].splitlines()
+        self.assertEqual(lines[:5], ["compare"] + [f"artifact: photo abc00{n}: a made-up photo" for n in range(1, 5)])
+        self.assertEqual(lines[5], "(And 2 more that weren't looked at: 4 photos at a time is the most.)")
+        self.assertEqual([jpeg for _, jpeg, _ in self.kept], [f"jpeg of ~/a/{n}.jpg".encode() for n in range(4)])
+
+    def test_a_photo_that_cant_be_opened_or_kept_becomes_a_line_saying_so(self):
+        def broken(path):
+            raise FileNotFoundError("the photo's file never arrived")
+
+        with mock.patch.object(photos, "jpeg", broken):
+            bot.answer((54, "+15550001", "look", ["~/a/gone.heic"]), "carol", KEYS)
+        self.assertEqual(self.asked[0][1], f"look\n{bot.UNREADABLE}")
+        with mock.patch.object(chat, "keep_photo", mock.Mock(side_effect=OSError("orchestra is down"))):
+            bot.answer((55, "+15550001", None, ["~/a/ok.heic"]), "carol", KEYS)
+        self.assertEqual(self.asked[1][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_text_with_no_photo_is_passed_on_as_it_was(self):
+        self.assertEqual(bot.with_photos("carol", "hello", [], "test-key"), "hello")
+        self.assertEqual(self.kept, [])
 
 
 def body(text, marker=b""):

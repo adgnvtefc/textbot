@@ -33,7 +33,16 @@ WHERE m.ROWID > ? AND m.is_from_me = 0 AND m.associated_message_type = 0
 ORDER BY m.ROWID
 """
 
-# The last N messages of the 1:1 chat with one handle, both directions, newest first.
+# The files that came with one message, oldest first. A photo's mime_type starts with "image/".
+ATTACHMENTS = """
+SELECT a.filename, a.mime_type
+FROM message_attachment_join j
+JOIN attachment a ON a.ROWID = j.attachment_id
+WHERE j.message_id = ?
+ORDER BY a.ROWID
+"""
+PLACEHOLDER = "\ufffc"     # what Messages puts in a message's text where an attachment sits
+
 # Whether this process's last send failed. Each service's /health reads it: Messages can stop
 # sending while everything keeps running (it did for a week in Nov 2026), and that should show.
 last_send_failed = False
@@ -62,9 +71,27 @@ def latest_id(db):
 
 
 def new_messages(db, after):
-    """[(rowid, handle, text)] received in 1:1 chats after `after`. text can be None."""
-    return [(rowid, handle, text or decode_body(body))
+    """[(rowid, handle, text, photos)] received in 1:1 chats after `after`. text is the words
+    typed, or None when there are none; photos is the paths of the pictures sent with them."""
+    return [(rowid, handle, words(text or decode_body(body)), photos(db, rowid))
             for rowid, handle, text, body in db.execute(NEW_MESSAGES, (after,)).fetchall()]
+
+
+def words(text):
+    """A message's text without the marks Messages leaves where attachments sit. None if nothing is left."""
+    return (text or "").replace(PLACEHOLDER, "").strip() or None
+
+
+def photos(db, rowid):
+    """Where Messages keeps the pictures that came with message `rowid`, in order. Other kinds of
+    attachment (a video, a voice note, a link's preview) are left out. A chat.db without the
+    attachment tables gives none, with a line in the log, and never stops the bot."""
+    try:
+        rows = db.execute(ATTACHMENTS, (rowid,)).fetchall()
+    except sqlite3.OperationalError as e:
+        print(f"can't read attachments from chat.db ({e}): photos are skipped")
+        return []
+    return [name for name, kind in rows if name and (kind or "").startswith("image/")]
 
 
 # In a typedstream, a length byte of 0x81 or 0x82 isn't the length: it says the length follows, in 2 or 4 bytes.

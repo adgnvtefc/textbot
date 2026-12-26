@@ -11,6 +11,11 @@ about a reminder, subroutiner handles it and its reply is what gets sent. Otherw
 one more turn of that person's chat, which orchestra keeps and runs (chat.py). Every message
 answered gets a note in notes.jsonl (notes.py): what kind of message it was, never its words.
 
+A photo sent with a text is handed to orchestra first, which keeps it in the person's symphony
+and gives back one line that stands for it (with_photos()). The text then goes on with that line
+under the person's words, to subroutiner and to the chat alike; the agent that reads it is shown
+the photo itself. textbot keeps no photo.
+
     GET http://127.0.0.1:8766/health   "ok" while the loop is running, for monitor-hub's Services
 Each reply is reported to catseye as a "reply" event: whether it worked and how long it took
 (never who, never what was said).
@@ -27,6 +32,7 @@ from pathlib import Path
 import chat
 import imessage
 import notes
+import photos
 
 HERE = Path(__file__).resolve().parent
 ENV_FILE = HERE.parent / "harness" / ".env"        # the model server's key
@@ -43,8 +49,11 @@ NO_REMINDERS = ("\n\nYou cannot set reminders, alarms or scheduled texts, and yo
 OFFER_SECONDS = 120              # subroutiner asks the model too, and gives up at 90 s itself
 POLL_SECONDS = 2
 HISTORY = 20                     # how many of a person's latest notes subroutiner is given
+MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
+NO_WORDS = "(They sent a photo with no words.)"
+UNREADABLE = "(They sent a photo that couldn't be opened.)"
 HEALTH_PORT = 8766
-STALE_SECONDS = 480              # healthy if the loop ran this recently (subroutiner's look can take 120 s, then a chat turn 300 s)
+STALE_SECONDS = 600              # healthy if the loop ran this recently (a photo can take 90 s, subroutiner's look 120 s, then a chat turn 300 s)
 CATSEYE = "http://127.0.0.1:8790/v1/e"
 last_tick = time.monotonic()     # when the loop last went round; /health reads it
 
@@ -103,6 +112,26 @@ def offer(name, text, token, url=SUBROUTINER):
     return (reply.strip(), note) if isinstance(reply, str) and reply.strip() else (None, None)
 
 
+def with_photos(name, text, pictures, key):
+    """The text as subroutiner and the model get it: the person's words, then one line for each
+    photo they sent with them. `pictures`: where Messages keeps the photos (imessage.photos).
+    Each is turned into a plain JPEG (photos.py) and handed to orchestra to keep (chat.keep_photo),
+    which answers with its line. A photo that can't be opened or kept becomes a line saying so:
+    the person still gets an answer."""
+    if not pictures:
+        return text
+    lines = []
+    for path in pictures[:MAX_PHOTOS]:
+        try:
+            lines.append(chat.keep_photo(name, photos.jpeg(path), key))
+        except Exception as e:      # only the error's type: its words can hold a path or what a server said
+            print(f"{name}: a photo couldn't be kept ({type(e).__name__})")
+            lines.append(UNREADABLE)
+    if len(pictures) > MAX_PHOTOS:
+        lines.append(f"(And {len(pictures) - MAX_PHOTOS} more that weren't looked at: {MAX_PHOTOS} photos at a time is the most.)")
+    return "\n".join([text or NO_WORDS, *lines])
+
+
 def report(name, data):
     """Send one event to catseye, in the background: catseye being slow or down never affects a reply."""
     body = json.dumps({"site": "textbot", "name": name, "data": data}).encode()
@@ -147,11 +176,13 @@ def start_health(port=HEALTH_PORT):
 def answer(message, name, keys):
     """Reply to one text: with subroutiner's reply if it takes the text, otherwise with the next
     turn of the person's chat in orchestra. Reports how it went to catseye, then re-raises any error.
-    `message` is (rowid, handle, text). `keys`: "api_key" (the model server's, which orchestra's
-    gateway asks for), "subroutiner" (its token) and "prompt" (chat.write_agent's fingerprint)."""
-    rowid, handle, text = message
+    `message` is (rowid, handle, text, photos), as imessage.new_messages gives it. `keys`: "api_key"
+    (the model server's, which orchestra's gateway asks for), "subroutiner" (its token) and "prompt"
+    (chat.write_agent's fingerprint)."""
+    rowid, handle, text, pictures = message
     started = time.monotonic()
     try:
+        text = with_photos(name, text, pictures, keys["api_key"])
         reply, note = offer(name, text, keys.get("subroutiner"))
         taken = bool(reply)
         if not taken:
@@ -200,13 +231,13 @@ def main():
                 allowed = allowlist()       # picks up edits; a half-saved file keeps the last good list
             except (OSError, ValueError) as e:
                 print(f"can't read {CONTACTS.name}, still using the last allowlist: {e}")
-        for rowid, handle, text in new:
+        for rowid, handle, text, pictures in new:
             last = rowid                    # advance even when we skip, so nothing repeats
             name = allowed.get(handle)
-            if not name or not text:
+            if not name or not (text or pictures):
                 continue
             try:
-                answer((rowid, handle, text), name, keys)
+                answer((rowid, handle, text, pictures), name, keys)
             except Exception as e:          # log and skip; one bad message shouldn't kill the bot
                 # Errors can quote the number (a timed-out osascript prints its whole command), so swap in the name.
                 print(f"error on message {rowid}: {str(getattr(e, 'stderr', '') or e).replace(handle, name)}")

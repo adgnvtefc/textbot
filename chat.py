@@ -6,6 +6,8 @@ session. orchestra runs the model and keeps the conversation; this file only ask
 its always-on gateway (port 8001). Nothing in textbot calls a model any other way.
 
     write_agent(prompt)   at start: hand orchestra the chatbot's instructions, as agents/chat.md
+    keep_photo(name, jpeg) hand orchestra a photo to keep in that person's symphony; the answer is one line
+                          that stands for the photo in a message ("artifact: photo e23kgl: a red apple")
     reply(name, text)     the model's answer to a text, as one turn of that person's chat session
     saw(name, text, said) tell the chat session about an exchange subroutiner handled, with no model call
 
@@ -13,6 +15,7 @@ Which session is whose is kept in chats.json beside this file (private: gitignor
 only). A person gets a fresh session when they have none yet, or when the instructions changed
 since theirs began: orchestra fixes a session's instructions when it starts.
 """
+import base64
 import hashlib
 import json
 import os
@@ -31,7 +34,12 @@ AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # written by write_agent(); pri
 CHATS = HERE / "chats.json"                      # {name: {"session": its id, "prompt": the instructions it began with}}
 MODEL = "Qwen3.8-27B-MLX-8bit"
 MAX_TOKENS = 4000        # a cap on each answer, thinking included: a model that thinks without end stops here
-TURN_SECONDS, QUICK_SECONDS = 300, 30
+MAX_STEPS = 3            # model calls in one turn: an answer, or a look at a photo and then the answer, and one to spare
+TURN_SECONDS, PHOTO_SECONDS, QUICK_SECONDS = 300, 90, 30
+# What the fingerprint covers besides the instructions: the settings every chat began with (2026-12-18).
+# These words never change, whatever the settings above become: orchestra fixes only a session's
+# instructions when it starts, so only new instructions are a reason to begin anyone's chat again.
+BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\n"
 NOT_FOUND = 404
 # Said by whichever of textbot and subroutiner meets a person first; orchestra shows it to every session.
 CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
@@ -39,13 +47,30 @@ CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with tex
 
 
 def write_agent(prompt):
-    """Write the chatbot's agent file for orchestra: its settings, then its instructions.
-    Returns a short fingerprint of it, so reply() can tell when the instructions have changed."""
-    text = (f"---\nmodel: {MODEL}\ntemperature: null\nmax_steps: 1\nmax_tokens: {MAX_TOKENS}\n---\n"
-            f"{prompt.strip()}\n")
+    """Write the chatbot's agent file for orchestra: its settings, then its instructions. Its
+    one tool, retrieve_photo, is orchestra's own: it lets the model look again at a photo the
+    person sent earlier. Returns a short fingerprint of the instructions, so reply() can tell
+    when they have changed."""
+    settings = (f"model: {MODEL}\ntemperature: null\nmax_steps: {MAX_STEPS}\nmax_tokens: {MAX_TOKENS}\n"
+                "tools:\n  - retrieve_photo\n")
     AGENT_FILE.parent.mkdir(exist_ok=True)
-    write(AGENT_FILE, text)
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
+    write(AGENT_FILE, f"---\n{settings}---\n{prompt.strip()}\n")
+    return hashlib.sha256(f"{BEGAN_WITH}{prompt.strip()}\n".encode()).hexdigest()[:12]
+
+
+def keep_photo(name, jpeg, key):
+    """Hand orchestra a photo `name` sent, to keep in their symphony (made now if this is the
+    first thing of theirs). `jpeg`: the photo's bytes (photos.jpeg). One model call there
+    describes it. Returns the line that stands for the photo: put it in the message on a line
+    of its own, and whichever agent reads that message is shown the photo itself."""
+    open_symphony(name, key)
+    body = {"image": base64.b64encode(jpeg).decode(), "model": MODEL}
+    return post(f"/{APP}/symphonies/{quote(name, safe='')}/photos", body, key, PHOTO_SECONDS)["line"]
+
+
+def open_symphony(name, key):
+    """Make the person's symphony if it isn't there yet. One that exists is left as it is."""
+    post(f"/{APP}/symphonies", {"name": name, "agents": [AGENT], "conductor": CONDUCTOR.format(name=name)}, key, QUICK_SECONDS)
 
 
 def reply(name, text, key, prompt):
@@ -60,7 +85,7 @@ def reply(name, text, key, prompt):
             if e.code != NOT_FOUND:      # 404: orchestra no longer has that session, so begin again
                 raise
     if result is None:
-        post(f"/{APP}/symphonies", {"name": name, "agents": [AGENT], "conductor": CONDUCTOR.format(name=name)}, key, QUICK_SECONDS)
+        open_symphony(name, key)
         result = post(sessions(name), {"agent": AGENT, "project": str(HERE), "message": text}, key, TURN_SECONDS)
         write(CHATS, json.dumps({**chats(), name: {"session": result["session"], "prompt": prompt}}, indent=1) + "\n")
     answer = (result.get("answer") or "").strip()
