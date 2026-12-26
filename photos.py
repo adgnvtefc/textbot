@@ -21,6 +21,8 @@ CONVERT_SECONDS = 60
 def jpeg(path, wait=WAIT_SECONDS):
     """The photo at `path` (as Messages names it: it may start with ~) as JPEG bytes. Raises if
     the file never arrives or isn't an image."""
+    if not path:
+        raise FileNotFoundError("Messages has no file for this photo")
     path = Path(path).expanduser()
     deadline = time.monotonic() + wait
     while not path.is_file():

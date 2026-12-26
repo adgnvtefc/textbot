@@ -74,8 +74,9 @@ class ReadingTest(unittest.TestCase):
         db = database()
         message(db, 4, "\ufffc\ufffc\ufffc\ufffc look", [("one.png", "image/png"), ("clip.mov", "video/quicktime"),
                                                          ("preview.pluginPayloadAttachment", None), ("two.heic", "image/heic"),
-                                                         (None, "image/jpeg")])     # no file yet: nothing to open
-        self.assertEqual(imessage.new_messages(db, 0), [(4, "person@example.com", "look", ["one.png", "two.heic"])])
+                                                         ("~/a/IMG_3.HEIC", None),      # no type given: the name says it's a picture
+                                                         (None, "image/jpeg")])         # a picture with no file yet: "" (it can't be opened)
+        self.assertEqual(imessage.new_messages(db, 0), [(4, "person@example.com", "look", ["one.png", "two.heic", "~/a/IMG_3.HEIC", ""])])
 
     def test_only_what_one_person_sent_in_their_own_chat_is_read(self):
         db = database()
@@ -110,6 +111,8 @@ class JpegTest(unittest.TestCase):
                 photos.jpeg(words)
             with self.assertRaises(FileNotFoundError):
                 photos.jpeg(Path(folder) / "missing.heic", wait=0)
+            with self.assertRaises(FileNotFoundError):
+                photos.jpeg("")     # Messages named no file
 
     def test_a_photo_still_arriving_is_waited_for(self):
         with tempfile.TemporaryDirectory() as folder:

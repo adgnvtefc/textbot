@@ -42,6 +42,7 @@ WHERE j.message_id = ?
 ORDER BY a.ROWID
 """
 PLACEHOLDER = "\ufffc"     # what Messages puts in a message's text where an attachment sits
+PICTURES = (".heic", ".heif", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp")     # for an attachment with no type given
 
 # Whether this process's last send failed. Each service's /health reads it: Messages can stop
 # sending while everything keeps running (it did for a week in Nov 2026), and that should show.
@@ -84,14 +85,17 @@ def words(text):
 
 def photos(db, rowid):
     """Where Messages keeps the pictures that came with message `rowid`, in order. Other kinds of
-    attachment (a video, a voice note, a link's preview) are left out. A chat.db without the
-    attachment tables gives none, with a line in the log, and never stops the bot."""
+    attachment (a video, a voice note, a link's preview) are left out. A picture is one whose
+    type says image, or, when Messages gives no type, whose file name ends like one. A picture
+    Messages has no file for yet is "" here, so the person is still told it couldn't be opened.
+    A chat.db without the attachment tables gives none, with a line in the log, and never stops the bot."""
     try:
         rows = db.execute(ATTACHMENTS, (rowid,)).fetchall()
     except sqlite3.OperationalError as e:
         print(f"can't read attachments from chat.db ({e}): photos are skipped")
         return []
-    return [name for name, kind in rows if name and (kind or "").startswith("image/")]
+    return [name or "" for name, kind in rows
+            if (kind or "").startswith("image/") or (not kind and (name or "").lower().endswith(PICTURES))]
 
 
 # In a typedstream, a length byte of 0x81 or 0x82 isn't the length: it says the length follows, in 2 or 4 bytes.
