@@ -9,6 +9,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -26,7 +27,7 @@ class FakeGateway(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeGateway.seen.append((self.path, self.headers["Authorization"], body))
-        if any(session in self.path for session in FakeGateway.missing):
+        if any(session in self.path for session in FakeGateway.missing) or body.get("continues") in FakeGateway.missing:
             status, result = 404, {"error": "no such session"}
         elif self.path == BASE:
             status, result = 200, {"name": body["name"], "created": True}
@@ -88,14 +89,35 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.paths()[-1], f"{BASE}/carol/sessions/chat-1/turns")
         self.assertEqual(chat.chats()["dave"]["session"], "chat-2")
 
-    def test_new_instructions_or_a_session_orchestra_no_longer_has_begin_a_fresh_session(self):
+    def test_new_instructions_begin_a_session_that_continues_the_old_one(self):
+        FakeGateway.answers = [said("one", "chat-1"), said("two", "chat-2"), said("three", "chat-2")]
+        chat.reply("carol", "hello", KEY, "p1")
+        self.assertEqual(chat.reply("carol", "what did I say?", KEY, "p2"), "two")      # the instructions changed
+        path, _, body = FakeGateway.seen[-1]
+        self.assertEqual(path, f"{BASE}/carol/sessions")
+        self.assertEqual(body, {"agent": "chat", "project": str(chat.HERE), "message": "what did I say?", "continues": "chat-1"})
+        self.assertEqual(chat.chats()["carol"], {"session": "chat-2", "prompt": "p2"})
+        chat.reply("carol", "and now?", KEY, "p2")                                      # the same instructions: the next turn
+        self.assertEqual(self.paths()[-1], f"{BASE}/carol/sessions/chat-2/turns")
+
+    def test_a_session_orchestra_no_longer_has_is_not_continued(self):
         FakeGateway.answers = [said("one", "chat-1"), said("two", "chat-2"), said("three", "chat-3")]
         chat.reply("carol", "hello", KEY, "p1")
-        chat.reply("carol", "hello", KEY, "p2")                    # the instructions changed
-        self.assertEqual(chat.chats()["carol"], {"session": "chat-2", "prompt": "p2"})
+        FakeGateway.missing = {"chat-1"}
+        self.assertEqual(chat.reply("carol", "hello", KEY, "p1"), "two")     # its next turn answered 404: begin with nothing
+        self.assertNotIn("continues", FakeGateway.seen[-1][2])
         FakeGateway.missing = {"chat-2"}
-        self.assertEqual(chat.reply("carol", "hello", KEY, "p2"), "three")     # orchestra answered 404 for chat-2
+        self.assertEqual(chat.reply("carol", "hello", KEY, "p2"), "three")   # new instructions, and the old session is gone
+        tried, began = FakeGateway.seen[-2:]
+        self.assertEqual((tried[2].get("continues"), "continues" in began[2]), ("chat-2", False))
         self.assertEqual(chat.chats()["carol"]["session"], "chat-3")
+
+    def test_orchestra_refusing_for_another_reason_is_an_error(self):
+        FakeGateway.answers = [said("one", "chat-1")]
+        chat.reply("carol", "hello", KEY, "p1")
+        with mock.patch.object(chat, "post", side_effect=urllib.error.HTTPError("u", 400, "Bad Request", {}, None)):
+            with self.assertRaises(urllib.error.HTTPError):
+                chat.begin("carol", "hello", KEY, "chat-1")
 
     def test_a_cut_off_or_empty_answer_is_never_returned(self):
         FakeGateway.answers = [said("", outcome="cut_off"), said("   ")]

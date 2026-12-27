@@ -12,8 +12,10 @@ its always-on gateway (port 8001). Nothing in textbot calls a model any other wa
     saw(name, text, said) tell the chat session about an exchange subroutiner handled, with no model call
 
 Which session is whose is kept in chats.json beside this file (private: gitignored, this account
-only). A person gets a fresh session when they have none yet, or when the instructions changed
-since theirs began: orchestra fixes a session's instructions when it starts.
+only). orchestra fixes a session's instructions when it starts, so when the instructions have
+changed since a person's session began, they get a new session that continues the old one: it
+starts with the new instructions and then everything they and the bot said before. A person with
+no session yet, or whose session orchestra no longer has, starts with nothing.
 
 The chat agent is defined in one place: agents/chat.md, written by hand (chat.example.md shows its
 shape). Its model, its limits, its tools and its instructions are all there and nowhere else.
@@ -88,20 +90,36 @@ def reply(name, text, key, prompt):
     first turn of a new one. `key` is the model server's key; `prompt` is agent()'s
     fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing)."""
     mine, result = chats().get(name), None
+    earlier = mine["session"] if mine else None
     if mine and mine["prompt"] == prompt:
         try:
-            result = post(f"{sessions(name)}/{mine['session']}/turns", {"message": text}, key, TURN_SECONDS)
+            result = post(f"{sessions(name)}/{earlier}/turns", {"message": text}, key, TURN_SECONDS)
         except urllib.error.HTTPError as e:
-            if e.code != NOT_FOUND:      # 404: orchestra no longer has that session, so begin again
+            if e.code != NOT_FOUND:
                 raise
+            earlier = None               # 404: orchestra no longer has that session, so there is nothing to continue
     if result is None:
         open_symphony(name, key)
-        result = post(sessions(name), {"agent": AGENT, "project": str(HERE), "message": text}, key, TURN_SECONDS)
+        result = begin(name, text, key, earlier)
         write(CHATS, json.dumps({**chats(), name: {"session": result["session"], "prompt": prompt}}, indent=1) + "\n")
     answer = (result.get("answer") or "").strip()
     if result.get("outcome") != "answered" or not answer:
         raise ValueError(f"the model gave no answer to send ({result.get('outcome')})")
     return answer
+
+
+def begin(name, text, key, earlier):
+    """Start a new session for `name` with `text` as its first message. `earlier`: the id of the
+    session their chat was in until now, or None. The new session continues it (orchestra copies
+    the whole conversation in after the new instructions), unless orchestra no longer has it."""
+    body = {"agent": AGENT, "project": str(HERE), "message": text}
+    if earlier:
+        try:
+            return post(sessions(name), {**body, "continues": earlier}, key, TURN_SECONDS)
+        except urllib.error.HTTPError as e:
+            if e.code != NOT_FOUND:
+                raise
+    return post(sessions(name), body, key, TURN_SECONDS)
 
 
 def saw(name, text, said, key):
