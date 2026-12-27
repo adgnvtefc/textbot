@@ -39,13 +39,6 @@ ENV_FILE = HERE.parent / "harness" / ".env"        # the model server's key
 OWN_ENV = HERE / ".env"                            # textbot's own tokens, one per app it works with
 CONTACTS = HERE / "contacts.json"
 SUBROUTINER = "http://127.0.0.1:8796/message"
-# Added to the model's instructions while subroutiner has the first look. A text that reaches the
-# model was NOT taken by subroutiner, so whatever it asked for, nothing was scheduled; the reminder
-# system's own replies appear in the conversation as notes (chat.saw), and the model must not copy them.
-NO_REMINDERS = ("\n\nYou cannot set reminders, alarms or scheduled texts, and you must never say you did. "
-                "A separate reminder system sets them. Its answers appear in this conversation in parentheses, "
-                "marked as not yours; never write one yourself. If this message asks for a reminder, it was "
-                "not set: say so, and ask them to send it again in one message with what to send and when.")
 OFFER_SECONDS = 180              # subroutiner asks the model too: its sorting gives up at 60 s and its agent's turn at 100 s, so it answers first
 POLL_SECONDS = 2
 HISTORY = 20                     # how many of a person's latest notes subroutiner is given
@@ -56,19 +49,6 @@ HEALTH_PORT = 8766
 STALE_SECONDS = 700              # healthy if the bot got somewhere this recently. The longest single step: a chat turn (300 s) that has to begin again (30 s, then 300 s)
 CATSEYE = "http://127.0.0.1:8790/v1/e"
 last_tick = time.monotonic()     # when the loop last went round; /health reads it
-
-# Your own prompt goes in system_prompt.txt next to this file (gitignored, so it stays private).
-PROMPT_FILE = Path(__file__).resolve().parent / "system_prompt.txt"
-DEFAULT_PROMPT = (
-    "You are textbot, a friendly assistant people talk to over iMessage. "
-    "Be helpful, concise, and answer the relevant questions."
-)
-SYSTEM_PROMPT = PROMPT_FILE.read_text() if PROMPT_FILE.exists() else DEFAULT_PROMPT
-
-
-def instructions(subroutiner_on):
-    """What the model is told. With subroutiner on, also that it can't set reminders itself, so it never says it did."""
-    return SYSTEM_PROMPT + (NO_REMINDERS if subroutiner_on else "")
 
 
 def load_env(path):
@@ -186,7 +166,7 @@ def answer(message, name, keys):
     turn of the person's chat in orchestra. Reports how it went to catseye, then re-raises any error.
     `message` is (rowid, handle, text, photos), as imessage.new_messages gives it. `keys`: "api_key"
     (the model server's, which orchestra's gateway asks for), "subroutiner" (its token) and "prompt"
-    (chat.write_agent's fingerprint)."""
+    (chat.agent's fingerprint of the instructions)."""
     rowid, handle, text, pictures = message
     started = time.monotonic()
     try:
@@ -220,8 +200,12 @@ def main():
     if not api_key:
         sys.exit(f"no OMLX_API_KEY in the environment or {ENV_FILE}")
     own = load_env(OWN_ENV) if OWN_ENV.exists() else {}
-    keys = {"api_key": api_key, "subroutiner": own.get("NOTIFY_TOKEN_SUBROUTINER", "")}
-    keys["prompt"] = chat.write_agent(instructions(keys["subroutiner"]))
+    try:
+        agent = chat.agent()
+    except (OSError, ValueError) as e:
+        sys.exit(f"can't use {chat.AGENT_FILE}: {e}\nThat file is the chatbot's agent: its model, its limits, its tools and "
+                 "its instructions. Copy chat.example.md there and make it yours.")
+    keys = {"api_key": api_key, "subroutiner": own.get("NOTIFY_TOKEN_SUBROUTINER", ""), "prompt": agent["prompt"]}
 
     db = imessage.connect()
     last = imessage.latest_id(db)
@@ -229,7 +213,7 @@ def main():
         start_health()
     except OSError:
         sys.exit(f"port {HEALTH_PORT} is taken: is another bot.py already running?")
-    print(f"watching from message {last}; answering {sorted(allowed.values())} through orchestra at {chat.URL}; health on 127.0.0.1:{HEALTH_PORT}; "
+    print(f"watching from message {last}; answering {sorted(allowed.values())} as agents/chat.md says ({agent['model']}), through orchestra at {chat.URL}; health on 127.0.0.1:{HEALTH_PORT}; "
           f"subroutiner {'gets the first look' if keys['subroutiner'] else 'is off (no NOTIFY_TOKEN_SUBROUTINER in .env)'}")
     while True:
         alive()

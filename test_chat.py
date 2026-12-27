@@ -124,30 +124,64 @@ class ChatTest(unittest.TestCase):
         FakeGateway.missing = {"chat-1"}
         chat.saw("carol", "yes", "Set. #1", KEY)                               # orchestra refusing never raises: the reply already went out
 
-    def test_the_agent_file_holds_the_settings_and_the_instructions_and_its_fingerprint_follows_the_instructions(self):
-        first = chat.write_agent("Be kind.\n")
-        text = chat.AGENT_FILE.read_text()
-        self.assertTrue(text.startswith("---\nmodel: "))
-        self.assertTrue(text.endswith("---\nBe kind.\n"))
-        self.assertIn(f"max_tokens: {chat.MAX_TOKENS}\n", text)
-        self.assertIn(f"max_steps: {chat.MAX_STEPS}\ntools:\n  - retrieve_photo\n---\n", text.replace(f"max_tokens: {chat.MAX_TOKENS}\n", ""))
-        self.assertEqual(chat.AGENT_FILE.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(chat.write_agent("Be kind.\n"), first)
-        self.assertNotEqual(chat.write_agent("Be brief."), first)
+    def write_agent(self, instructions="Be kind.\n", settings="model: some-model\ntemperature: 1.0\nmax_steps: 3\ntools:\n  - retrieve_photo\n"):
+        chat.AGENT_FILE.parent.mkdir(exist_ok=True)
+        chat.AGENT_FILE.write_text(f"---\n{settings}---\n{instructions}")
+
+    def test_the_agent_file_is_read_for_its_model_and_a_fingerprint_of_its_instructions(self):
+        self.write_agent()
+        first = chat.agent()
+        self.assertEqual(first["model"], "some-model")
+        self.write_agent("Be kind.")                                   # the same words: the same fingerprint
+        self.assertEqual(chat.agent(), first)
+        self.write_agent("Be brief.")
+        self.assertNotEqual(chat.agent()["prompt"], first["prompt"])
 
     def test_a_change_of_settings_alone_never_begins_anyones_chat_again(self):
-        # What write_agent() returned before photos (2026-12-18), spelled out: chats that began then must carry on.
+        # The fingerprint before photos (2026-12-18), spelled out: chats that began then must carry on,
+        # whatever the file's settings are now.
         before = hashlib.sha256(b"---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\nBe kind.\n").hexdigest()[:12]
-        self.assertEqual(chat.write_agent("Be kind.\n"), before)
-        with mock.patch.object(chat, "MAX_STEPS", 9), mock.patch.object(chat, "MAX_TOKENS", 123):
-            self.assertEqual(chat.write_agent("Be kind.\n"), before)
+        self.write_agent()
+        self.assertEqual(chat.agent()["prompt"], before)
+        self.write_agent(settings='model: "claude:sonnet"\ntemperature: null\nmax_steps: 9\nmax_tokens: 123\n')
+        self.assertEqual(chat.agent(), {"model": "claude:sonnet", "prompt": before})
+
+    def test_nothing_writes_the_agent_file(self):
+        self.write_agent()
+        written, FakeGateway.answers = chat.AGENT_FILE.read_bytes(), [said("hi")]
+        chat.reply("carol", "hello", KEY, chat.agent()["prompt"])
+        chat.keep_photo("carol", b"\xff\xd8\xffjpeg", KEY)
+        chat.saw("carol", "yes", "Set. #1", KEY)
+        self.assertEqual(chat.AGENT_FILE.read_bytes(), written)
+        self.assertFalse(hasattr(chat, "write_agent"))
+
+    def test_a_missing_or_broken_agent_file_is_an_error_that_says_why(self):
+        with self.assertRaises(OSError):
+            chat.agent()                                               # no file at all
+        chat.AGENT_FILE.parent.mkdir()
+        chat.AGENT_FILE.write_text("Be kind.\n")
+        with self.assertRaisesRegex(ValueError, "starts with a '---' line"):
+            chat.agent()
+        self.write_agent(settings="temperature: 1.0\n")
+        with self.assertRaisesRegex(ValueError, "name no model"):
+            chat.agent()
+
+    def test_the_example_in_the_repo_is_a_whole_agent(self):
+        example = Path(chat.__file__).resolve().parent / "chat.example.md"
+        self.assertEqual(chat.agent(example)["model"], "Qwen4-35B-A3B-MLX-8bit")
+        text = example.read_text()
+        for setting in ("temperature: 1.0\n", "max_steps: 3\n", "max_tokens: 4000\n", "tools:\n  - retrieve_photo\n"):
+            self.assertIn(setting, text)
+        for told in ("You cannot set reminders", "artifact: photo e23kgl", "retrieve_photo with its id"):
+            self.assertIn(told, text)                                  # what the agent needs to know is in its own file
 
     def test_a_photo_is_handed_to_orchestra_for_the_persons_symphony_and_its_line_comes_back(self):
+        self.write_agent()
         self.assertEqual(chat.keep_photo("carol", b"\xff\xd8\xffjpeg", KEY), "artifact: photo e23kgl: a red apple")
         (opened, _, made), (path, key, body) = FakeGateway.seen
         self.assertEqual((opened, made["name"], made["agents"]), (BASE, "carol", ["chat"]))     # their symphony is there first
         self.assertEqual((path, key), (f"{BASE}/carol/photos", f"Bearer {KEY}"))
-        self.assertEqual(body, {"image": base64.b64encode(b"\xff\xd8\xffjpeg").decode(), "model": chat.MODEL})
+        self.assertEqual(body, {"image": base64.b64encode(b"\xff\xd8\xffjpeg").decode(), "model": "some-model"})     # the model the agent's file names
 
 
 if __name__ == "__main__":

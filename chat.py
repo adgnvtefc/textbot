@@ -5,7 +5,7 @@ their reminders in: each reminder is a session there, and their chat is one more
 session. orchestra runs the model and keeps the conversation; this file only asks, over HTTP to
 its always-on gateway (port 8001). Nothing in textbot calls a model any other way.
 
-    write_agent(prompt)   at start: hand orchestra the chatbot's instructions, as agents/chat.md
+    agent()               read the chat agent's file, agents/chat.md: which model it names, and a fingerprint of its instructions
     keep_photo(name, jpeg) hand orchestra a photo to keep in that person's symphony; the answer is one line
                           that stands for the photo in a message ("artifact: photo e23kgl: a red apple")
     reply(name, text)     the model's answer to a text, as one turn of that person's chat session
@@ -14,6 +14,10 @@ its always-on gateway (port 8001). Nothing in textbot calls a model any other wa
 Which session is whose is kept in chats.json beside this file (private: gitignored, this account
 only). A person gets a fresh session when they have none yet, or when the instructions changed
 since theirs began: orchestra fixes a session's instructions when it starts.
+
+The chat agent is defined in one place: agents/chat.md, written by hand (chat.example.md shows its
+shape). Its model, its limits, its tools and its instructions are all there and nowhere else.
+orchestra reads that file at every turn; nothing in textbot writes it.
 """
 import base64
 import hashlib
@@ -31,14 +35,11 @@ URL = os.environ.get("ORCHESTRA_URL", "http://127.0.0.1:8001")
 # in the same symphony as their reminders, and subroutiner made that symphony first.
 APP = os.environ.get("ORCHESTRA_APP", "subroutiner")
 AGENT = "chat"
-AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # written by write_agent(); private, like system_prompt.txt
+AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # the chat agent, whole. Hand-written and private; nothing here writes it
 CHATS = HERE / "chats.json"                      # {name: {"session": its id, "prompt": the instructions it began with}}
-MODEL = "Qwen4-35B-A3B-MLX-8bit"
-MAX_TOKENS = 4000        # a cap on each answer, thinking included: a model that thinks without end stops here
-MAX_STEPS = 3            # model calls in one turn: an answer, or a look at a photo and then the answer, and one to spare
 TURN_SECONDS, PHOTO_SECONDS, QUICK_SECONDS = 300, 90, 30
 # What the fingerprint covers besides the instructions: the settings every chat began with (2026-12-18).
-# These words never change, whatever the settings above become: orchestra fixes only a session's
+# These words never change, whatever the agent file's settings become: orchestra fixes only a session's
 # instructions when it starts, so only new instructions are a reason to begin anyone's chat again.
 BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\n"
 NOT_FOUND = 404
@@ -48,25 +49,32 @@ CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with tex
              "and each reminder subroutiner sends them is another.\n")
 
 
-def write_agent(prompt):
-    """Write the chatbot's agent file for orchestra: its settings, then its instructions. Its
-    one tool, retrieve_photo, is orchestra's own: it lets the model look again at a photo the
-    person sent earlier. Returns a short fingerprint of the instructions, so reply() can tell
-    when they have changed."""
-    settings = (f"model: {MODEL}\ntemperature: null\nmax_steps: {MAX_STEPS}\nmax_tokens: {MAX_TOKENS}\n"
-                "tools:\n  - retrieve_photo\n")
-    AGENT_FILE.parent.mkdir(exist_ok=True)
-    write(AGENT_FILE, f"---\n{settings}---\n{prompt.strip()}\n")
-    return hashlib.sha256(f"{BEGAN_WITH}{prompt.strip()}\n".encode()).hexdigest()[:12]
+def agent(path=None):
+    """Read the chat agent's file (agents/chat.md, or `path`). Returns the two things textbot itself
+    needs from it: {"model": the model it names (a photo is described by the same one), "prompt": a
+    short fingerprint of its instructions, so reply() can tell when they have changed}.
+    Raises OSError if the file isn't there, ValueError if it isn't an agent file or names no model."""
+    lines = [line.rstrip() for line in (path or AGENT_FILE).read_text().splitlines()]
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError("an agent file starts with a '---' line, then its settings, then another '---' line")
+    end = lines.index("---", 1)
+    settings = dict(line.split(":", 1) for line in lines[1:end] if ":" in line and not line.startswith((" ", "#")))
+    model = settings.get("model", "").strip().strip("\"'")
+    if not model:
+        raise ValueError("its settings name no model")
+    instructions = "\n".join(lines[end + 1:]).strip()
+    return {"model": model, "prompt": hashlib.sha256(f"{BEGAN_WITH}{instructions}\n".encode()).hexdigest()[:12]}
 
 
 def keep_photo(name, jpeg, key):
     """Hand orchestra a photo `name` sent, to keep in their symphony (made now if this is the
     first thing of theirs). `jpeg`: the photo's bytes (photos.jpeg). One model call there
-    describes it. Returns the line that stands for the photo: put it in the message on a line
-    of its own, and whichever agent reads that message is shown the photo itself."""
+    describes it, with the model the chat agent's file names (read now, as orchestra reads it at
+    every turn, so the two never ask for different models). Returns the line that stands for the
+    photo: put it in the message on a line of its own, and whichever agent reads that message is
+    shown the photo itself."""
     open_symphony(name, key)
-    body = {"image": base64.b64encode(jpeg).decode(), "model": MODEL}
+    body = {"image": base64.b64encode(jpeg).decode(), "model": agent()["model"]}
     return post(f"/{APP}/symphonies/{quote(name, safe='')}/photos", body, key, PHOTO_SECONDS)["line"]
 
 
@@ -77,7 +85,7 @@ def open_symphony(name, key):
 
 def reply(name, text, key, prompt):
     """The model's answer to `text` from `name`: one more turn of their chat session, or the
-    first turn of a new one. `key` is the model server's key; `prompt` is write_agent()'s
+    first turn of a new one. `key` is the model server's key; `prompt` is agent()'s
     fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing)."""
     mine, result = chats().get(name), None
     if mine and mine["prompt"] == prompt:

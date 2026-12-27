@@ -96,10 +96,6 @@ class BotTest(Fakes, unittest.TestCase):
         self.assertEqual(self.asked, [("carol", MESSAGE[2], "test-key", "p1")])     # the name, never the number
         self.assertEqual(self.noted, [])
 
-    def test_the_model_is_told_it_cannot_set_reminders_only_while_subroutiner_is_on(self):
-        self.assertEqual(bot.instructions(TOKEN), bot.SYSTEM_PROMPT + bot.NO_REMINDERS)
-        self.assertEqual(bot.instructions(""), bot.SYSTEM_PROMPT)
-
     def test_when_the_chat_has_no_answer_nothing_is_sent(self):
         def cut_off(name, text, key, prompt):
             raise ValueError("the model gave no answer to send (cut_off)")
