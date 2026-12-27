@@ -45,6 +45,7 @@ TURN_SECONDS, PHOTO_SECONDS, QUICK_SECONDS = 300, 90, 30
 # instructions when it starts, so only new instructions are a reason to begin anyone's chat again.
 BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\nmax_tokens: 4000\n---\n"
 NOT_FOUND = 404
+REFUSED = range(400, 500)        # orchestra's answers that mean "not this request", as against "not now" (500 and up)
 ARTIFACT = re.compile(r"artifact: [a-z]+ [a-z0-9]{6}: \S.*")     # a line that stands for a photo (orchestra writes them: keep_photo)
 # Said by whichever of textbot and subroutiner meets a person first; orchestra shows it to every session.
 CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
@@ -111,14 +112,18 @@ def reply(name, text, key, prompt):
 def begin(name, text, key, earlier):
     """Start a new session for `name` with `text` as its first message. `earlier`: the id of the
     session their chat was in until now, or None. The new session continues it (orchestra copies
-    the whole conversation in after the new instructions), unless orchestra no longer has it."""
+    the whole conversation in after the new instructions). If orchestra refuses to (it no longer
+    has that session, or can't read it), their chat begins with nothing: an answer without the
+    history is better than no answer to every text from now on. When orchestra or the model is
+    down (500 and up) nothing is begun, so the next text tries to continue it again."""
     body = {"agent": AGENT, "project": str(HERE), "message": text}
     if earlier:
         try:
             return post(sessions(name), {**body, "continues": earlier}, key, TURN_SECONDS)
         except urllib.error.HTTPError as e:
-            if e.code != NOT_FOUND:
+            if e.code not in REFUSED:
                 raise
+            print(f"{name}: orchestra wouldn't carry their chat on ({e.code}); beginning it with nothing")
     return post(sessions(name), body, key, TURN_SECONDS)
 
 

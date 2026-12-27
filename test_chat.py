@@ -22,13 +22,17 @@ BASE = "/subroutiner/symphonies"
 
 class FakeGateway(BaseHTTPRequestHandler):
     """Answers like orchestra's gateway. `seen` is every request; `answers` are the turns' results, in order."""
-    seen, answers, missing = [], [], set()
+    seen, answers, missing, unreadable, down = [], [], set(), set(), False
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeGateway.seen.append((self.path, self.headers["Authorization"], body))
         if any(session in self.path for session in FakeGateway.missing) or body.get("continues") in FakeGateway.missing:
             status, result = 404, {"error": "no such session"}
+        elif body.get("continues") in FakeGateway.unreadable:
+            status, result = 400, {"error": "its history is corrupt"}
+        elif FakeGateway.down and self.path.endswith("/sessions"):
+            status, result = 502, {"error": "the model didn't answer"}
         elif self.path == BASE:
             status, result = 200, {"name": body["name"], "created": True}
         elif self.path.endswith("/notes"):
@@ -56,6 +60,7 @@ class ChatTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         FakeGateway.seen, FakeGateway.answers, FakeGateway.missing = [], [], set()
+        FakeGateway.unreadable, FakeGateway.down = set(), False
         self.dir = Path(tempfile.mkdtemp())
         for patch in (mock.patch.object(chat, "URL", f"http://127.0.0.1:{self.server.server_address[1]}"),
                       mock.patch.object(chat, "CHATS", self.dir / "chats.json"),
@@ -99,6 +104,27 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(chat.chats()["carol"], {"session": "chat-2", "prompt": "p2"})
         chat.reply("carol", "and now?", KEY, "p2")                                      # the same instructions: the next turn
         self.assertEqual(self.paths()[-1], f"{BASE}/carol/sessions/chat-2/turns")
+
+    def test_a_chat_orchestra_refuses_to_carry_on_begins_with_nothing(self):
+        FakeGateway.answers = [said("one", "chat-1"), said("two", "chat-2")]
+        chat.reply("carol", "hello", KEY, "p1")
+        FakeGateway.unreadable = {"chat-1"}
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(chat.reply("carol", "hello again", KEY, "p2"), "two")     # answered all the same
+        self.assertIn("wouldn't carry their chat on (400)", printed.call_args[0][0])
+        self.assertNotIn("continues", FakeGateway.seen[-1][2])
+        self.assertEqual(chat.chats()["carol"], {"session": "chat-2", "prompt": "p2"})
+
+    def test_while_orchestra_or_the_model_is_down_nothing_is_begun_and_the_next_text_tries_again(self):
+        FakeGateway.answers = [said("one", "chat-1"), said("two", "chat-2")]
+        chat.reply("carol", "hello", KEY, "p1")
+        FakeGateway.down = True
+        with self.assertRaises(urllib.error.HTTPError):
+            chat.reply("carol", "are you there?", KEY, "p2")
+        self.assertEqual(chat.chats()["carol"], {"session": "chat-1", "prompt": "p1"})  # still their old chat
+        FakeGateway.down = False
+        self.assertEqual(chat.reply("carol", "hello?", KEY, "p2"), "two")
+        self.assertEqual(FakeGateway.seen[-1][2]["continues"], "chat-1")
 
     def test_a_session_orchestra_no_longer_has_is_not_continued(self):
         FakeGateway.answers = [said("one", "chat-1"), said("two", "chat-2"), said("three", "chat-3")]
