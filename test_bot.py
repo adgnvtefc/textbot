@@ -52,6 +52,7 @@ class Fakes:
             return "the model's answer"
 
         for patch in (mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
+                      mock.patch.object(bot.went_out, "__defaults__", (url,)),
                       mock.patch.object(imessage, "send", lambda handle, text: self.sent.append((handle, text))),
                       mock.patch.object(bot, "report", lambda name, data: self.reported.append((name, data["ok"]))),
                       mock.patch.object(chat, "saw", lambda name, text, said, key: self.noted.append((name, text, said))),
@@ -64,14 +65,15 @@ class Fakes:
 
 class BotTest(Fakes, unittest.TestCase):
     def test_a_text_subroutiner_takes_gets_its_reply_and_the_model_is_never_asked(self):
-        FakeSubroutiner.answer = (200, {"reply": 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.'})
+        FakeSubroutiner.answer = (200, {"reply": 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.', "said": "r1"})
         bot.answer(MESSAGE, "carol", KEYS)
         self.assertEqual(self.sent, [("+15550001", 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.')])
         self.assertEqual(self.asked, [])
         self.assertEqual(self.reported, [("reply", True)])
         self.assertEqual(self.noted, [("carol", MESSAGE[2], 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.')])     # their chat is told it happened
-        # subroutiner is told the name and the text, never the number, and nothing else
-        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2]})])
+        # subroutiner is told the name and the text, never the number, and then that its reply went out. Nothing else.
+        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2]}),
+                                                ("/sent", f"Bearer {TOKEN}", {"said": "r1"})])
 
     def test_a_text_subroutiner_does_not_take_is_the_next_turn_of_the_persons_chat(self):
         bot.answer(MESSAGE, "carol", KEYS)
@@ -91,7 +93,7 @@ class BotTest(Fakes, unittest.TestCase):
         for answer in ((500, {"error": "broken"}), (401, {"error": "bad token"}), (200, b"not json"),
                        (200, {"reply": "   "}), (200, {"reply": ["not", "text"]}), (200, ["a list"])):
             FakeSubroutiner.answer = answer
-            self.assertIsNone(bot.offer("carol", "hi", [], TOKEN), answer)
+            self.assertEqual(bot.offer("carol", "hi", [], TOKEN), (None, None), answer)
         with mock.patch.object(bot.offer, "__defaults__", ("http://127.0.0.1:9/message",)):   # nothing listens there: subroutiner is off
             bot.answer(MESSAGE, "carol", KEYS)
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
@@ -102,7 +104,7 @@ class BotTest(Fakes, unittest.TestCase):
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
 
     def test_a_failed_send_of_subroutiners_reply_is_reported_like_any_other(self):
-        FakeSubroutiner.answer = (200, {"reply": "Set #1."})
+        FakeSubroutiner.answer = (200, {"reply": "Not set yet. #1 ...", "said": "r1"})
 
         def broken(handle, text):
             raise TimeoutError("Messages isn't answering")
@@ -110,6 +112,13 @@ class BotTest(Fakes, unittest.TestCase):
         with mock.patch.object(imessage, "send", broken), self.assertRaises(TimeoutError):
             bot.answer(MESSAGE, "carol", KEYS)
         self.assertEqual(self.reported, [("reply", False)])
+        self.assertEqual([path for path, _, _ in FakeSubroutiner.seen], ["/message"])      # subroutiner is never told a reply went out that didn't
+
+    def test_the_reply_still_goes_out_when_subroutiner_cannot_be_told_it_did(self):
+        FakeSubroutiner.answer = (200, {"reply": "Set #1.", "said": "r1"})
+        with mock.patch.object(bot.went_out, "__defaults__", ("http://127.0.0.1:9/message",)):      # nothing listens there
+            bot.answer(MESSAGE, "carol", KEYS)
+        self.assertEqual((self.sent, self.reported), ([("+15550001", "Set #1.")], [("reply", True)]))
 
 
 class PhotosTest(Fakes, unittest.TestCase):

@@ -40,7 +40,8 @@ ENV_FILE = HERE.parent / "harness" / ".env"        # the model server's key
 OWN_ENV = HERE / ".env"                            # textbot's own tokens, one per app it works with
 CONTACTS = HERE / "contacts.json"
 SUBROUTINER = "http://127.0.0.1:8796/message"
-OFFER_SECONDS = 180              # subroutiner asks the model too: its sorting gives up at 60 s and its agent's turn at 100 s, so it answers first
+OFFER_SECONDS = 180              # how long subroutiner gets to answer. It asks the model too; if it is slower than this, the text is answered as chat
+SENT_SECONDS = 20                # telling subroutiner its reply went out
 POLL_SECONDS = 2
 MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
 NO_WORDS = "(They sent a photo with no words.)"
@@ -67,8 +68,9 @@ def allowlist():
 
 
 def offer(name, words, jpegs, token, url=SUBROUTINER):
-    """Give subroutiner the first look at a text. Returns the reply it wants sent, when the text
-    was for it (about a reminder, STOP, ...). Returns None when the text is ordinary chat, or
+    """Give subroutiner the first look at a text. Returns (reply, said): the reply it wants sent,
+    when the text was for it (about a reminder, STOP, ...), and the id to hand back once that
+    reply has gone out (went_out). Returns (None, None) when the text is ordinary chat, or
     subroutiner is off or not answering: then it goes to the person's chat.
 
     What is passed on: the sender's name, their words, and the photos they sent with them
@@ -77,7 +79,7 @@ def offer(name, words, jpegs, token, url=SUBROUTINER):
     in .env); without it nothing is offered.
     """
     if not token or not (words.strip() or jpegs):     # nothing to hand over: no words, and no photo that could be opened
-        return None
+        return None, None
     body = {"from": name, "text": words}
     if jpegs:
         body["photos"] = [base64.b64encode(jpeg).decode() for jpeg in jpegs]
@@ -85,11 +87,26 @@ def offer(name, words, jpegs, token, url=SUBROUTINER):
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(request, timeout=OFFER_SECONDS) as resp:
-            reply = json.load(resp).get("reply")
+            answer = json.load(resp)
+            reply, said = answer.get("reply"), answer.get("said")
     except Exception as e:      # off, slow, or a bad answer: never a reason not to reply
         print(f"subroutiner didn't answer ({type(e).__name__}); answering as chat")
-        return None
-    return reply.strip() if isinstance(reply, str) and reply.strip() else None
+        return None, None
+    if not isinstance(reply, str) or not reply.strip():
+        return None, None
+    return reply.strip(), said if isinstance(said, str) else None
+
+
+def went_out(said, token, url=SUBROUTINER):
+    """Tell subroutiner the reply it handed over (the one with the id `said`) reached the person.
+    Until it hears this, subroutiner doesn't count the reply as said: a draft in it can't be
+    confirmed. Never raises: the text has gone out either way."""
+    request = urllib.request.Request(url.rsplit("/", 1)[0] + "/sent", data=json.dumps({"said": said}).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        urllib.request.urlopen(request, timeout=SENT_SECONDS).close()
+    except Exception as e:
+        print(f"couldn't tell subroutiner its reply went out ({type(e).__name__})")
 
 
 def alive():
@@ -173,7 +190,7 @@ def answer(message, name, keys):
     started = time.monotonic()
     try:
         whole, jpegs = with_photos(name, text, pictures, keys["api_key"])
-        reply = offer(name, text or "", jpegs, keys.get("subroutiner"))
+        reply, said = offer(name, text or "", jpegs, keys.get("subroutiner"))
         alive()
         taken = bool(reply)
         if not taken:
@@ -181,6 +198,8 @@ def answer(message, name, keys):
         print(f"{name}: {'taken by subroutiner' if taken else 'chat'}, {len(reply)} chars out")
         imessage.send(handle, reply)
         if taken:
+            if said:
+                went_out(said, keys["subroutiner"])              # only now does subroutiner count its reply as said
             chat.saw(name, whole, reply, keys["api_key"])     # so their chat knows this exchange happened
     except Exception as e:
         # Only the error's type: messages can hold the contact's number (osascript's often do).
