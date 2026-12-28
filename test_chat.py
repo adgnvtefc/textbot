@@ -220,8 +220,9 @@ class ChatTest(unittest.TestCase):
         text = example.read_text()
         for setting in ("temperature: 1.0\n", "max_steps: 3\n", "max_tokens: 4000\n", "tools:\n  - retrieve_photo\n"):
             self.assertIn(setting, text)
-        for told in ("You cannot set reminders", "artifact: photo e23kgl", "retrieve_photo with its id"):
-            self.assertIn(told, text)                                  # what the agent needs to know is in its own file
+        self.assertIn("You cannot set reminders", text)                # what is particular to this agent is in its own file
+        self.assertNotIn("artifact:", text)                            # what a photo's line means is orchestra's to say: it tells
+                                                                       # every agent that lists retrieve_photo
 
     def test_a_photo_is_handed_to_orchestra_for_the_persons_symphony_and_its_line_comes_back(self):
         self.write_agent()
