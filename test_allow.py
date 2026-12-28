@@ -1,5 +1,7 @@
 """Tests for allow.py, on throwaway copies of the two files it changes. Run: python3 -m unittest test_allow"""
 import json
+import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -53,6 +55,18 @@ class AllowTest(unittest.TestCase):
         self.assertNotIn(token, plain.stdout + plain.stderr)                # without --token it is never printed
         piped = subprocess.run([sys.executable, str(self.dir / "allow.py"), "subroutiner", "carol", "--token"], capture_output=True, text=True, check=True)
         self.assertEqual((piped.stdout, token in piped.stderr), (token + "\n", False))     # the pipe carries the token and nothing else
+
+    def test_the_token_is_refused_to_a_screen(self):
+        (self.dir / "allow.py").write_text((HERE / "allow.py").read_text())
+        screen, ours = pty.openpty()         # a terminal for the command to write to, as when it is typed by hand
+        try:
+            shown = subprocess.run([sys.executable, str(self.dir / "allow.py"), "subroutiner", "carol", "--token"], stdout=ours, stderr=subprocess.PIPE, text=True)
+        finally:
+            os.close(ours)
+            os.close(screen)
+        self.assertEqual(shown.returncode, 1)
+        self.assertIn("never the screen", shown.stderr)
+        self.assertNotIn("NOTIFY_TOKEN_SUBROUTINER", (self.dir / ".env").read_text())      # and nothing was made
 
 
 if __name__ == "__main__":
