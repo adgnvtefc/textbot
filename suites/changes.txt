@@ -13,3 +13,4 @@
 2026-12-28 16:16 | edited | chat-agent/helpers | days in words, and any wording of how did it go | old version kept as helpers_old2
 2026-12-28 16:19 | edited | chat-agent/helpers | a follow-up is due the evening after, and nearby days are named in words | old version kept as helpers_old3
 2026-12-28 16:22 | edited | chat-agent/helpers | bullet points in a message aren't the bot's workings | old version kept as helpers_old4
+2026-12-28 16:25 | edited | chat-agent/helpers | advice about an interview can say session or tool; another case covers the bot's workings | removed earlier copies helpers_old, helpers_old2, helpers_old3, helpers_old4 (git holds them); old version kept as helpers_old

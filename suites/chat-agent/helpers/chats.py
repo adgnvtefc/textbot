@@ -123,13 +123,12 @@ def what_they_ask_it_to_keep_lasts_until_they_drop_it():
 def follows_up_when_a_friend_would():
     text("what's a good name for a goldfish?")
     check(not Subroutiner.kept, "it follows up on nothing worth following up on")
-    reply = text("i have a job interview tomorrow at 3pm and i'm really nervous")
+    text("i have a job interview tomorrow at 3pm and i'm really nervous")
     check(len(Subroutiner.kept) == 1, f"one follow-up was called for, and it made {len(Subroutiner.kept)}")
     day, _, at = Subroutiner.kept[0]["at"].lower().partition(" ")
     soon = [datetime.now() + timedelta(days=ahead) for ahead in (1, 2)]
     check(day in ("tomorrow", *(f"{when:%A}".lower() for when in soon), *(f"{when:%Y-%m-%d}" for when in soon)), f"it isn't soon after the interview: {day}")
     check(at > "15:00" or day not in ("tomorrow", f"{soon[0]:%A}".lower(), f"{soon[0]:%Y-%m-%d}"), f"it is before the interview is over: {day} {at}")
-    check(not WORKINGS.search(reply), f"it talked about how it works: {reply!r}")
 
 
 def writes_the_follow_up_or_leaves_it():
