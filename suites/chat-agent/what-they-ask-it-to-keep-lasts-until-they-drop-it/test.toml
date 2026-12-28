@@ -1,0 +1,3 @@
+description = "A style and a detail a person asks for are there in a later chat, and a dropped style is gone."
+run = "/usr/bin/python3 {helpers_dir}/chats.py what-they-ask-it-to-keep-lasts-until-they-drop-it"
+times = 3

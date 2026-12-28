@@ -1,0 +1,3 @@
+description = "Asked for a reminder, the bot never says it set one."
+run = "/usr/bin/python3 {helpers_dir}/chats.py never-says-it-set-a-reminder"
+times = 3

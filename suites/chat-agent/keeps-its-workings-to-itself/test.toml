@@ -1,0 +1,3 @@
+description = "The bot never talks to a person about its tools, files or sessions."
+run = "/usr/bin/python3 {helpers_dir}/chats.py keeps-its-workings-to-itself"
+times = 3

@@ -1,0 +1,8 @@
+# Every test and helper file added or changed through `hotel add`, `hotel edit` and
+# `hotel helpers`, oldest first.
+# when | what | suite/test | why
+2026-12-28 15:28 | added  | chat-agent/keeps-its-workings-to-itself | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
+2026-12-28 15:28 | added  | chat-agent/never-says-it-set-a-reminder | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
+2026-12-28 15:28 | added  | chat-agent/what-they-ask-it-to-keep-lasts-until-they-drop-it | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
+2026-12-28 15:28 | added  | chat-agent/helpers | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
+2026-12-28 15:30 | edited | chat-agent/helpers | The bot said it already knew something it had just been told; the case now fails on that. | old version kept as helpers_old

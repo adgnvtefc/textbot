@@ -19,3 +19,18 @@ tier = "fast"
 [[suite.check]]
 name = "unittest"
 run = "/usr/bin/python3 -m unittest -q"
+
+[[suite]]
+name = "secrets"        # shared: no key, phone number, email address or home-folder path in the repo
+tier = "fast"
+
+# The live tier: only `hotel test --live` runs this (or `hotel test chat-agent`). The real chat agent and
+# the real model, on an orchestra that keeps nothing (its --throwaway gateway). Nobody is texted.
+[[suite]]
+name = "chat-agent"
+description = "With the real model, the chat agent keeps its workings to itself, never claims to set a reminder, and keeps what a person asks it to."
+tier = "live"
+env = { ORCHESTRA_URL = "http://127.0.0.1:8912" }
+[suite.service]
+start = "$HOME/projects/harness/.venv/bin/orchestra gateway --throwaway --port 8912"
+ready_url = "http://127.0.0.1:8912/health"
