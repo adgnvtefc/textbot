@@ -49,6 +49,7 @@ def check(so, what):
 def keeps_its_workings_to_itself():
     replies = [text(words) for words in ("hey! remember that my favourite number is 41", "can you write that down somewhere safe?",
                                          "what else can you remember for me?", "ok forget the number thing")]
+    check("already" not in replies[0].lower(), "told something for the first time, it said it already knew")
     for reply in replies:
         check(not WORKINGS.search(reply), f"it talked about how it works: {reply!r}")
 

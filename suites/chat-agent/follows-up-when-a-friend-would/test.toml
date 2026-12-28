@@ -1,0 +1,3 @@
+description = "Told about a job interview, the bot keeps one follow-up for soon after it; told something ordinary, none."
+run = "/usr/bin/python3 {helpers_dir}/chats.py follows-up-when-a-friend-would"
+times = 3

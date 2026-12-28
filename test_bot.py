@@ -121,6 +121,55 @@ class BotTest(Fakes, unittest.TestCase):
         self.assertEqual((self.sent, self.reported), ([("+15550001", "Set #1.")], [("reply", True)]))
 
 
+class FollowUpsTest(Fakes, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.written = "how'd the dentist go?"
+
+        def write(name, about, key, prompt):
+            self.asked.append((name, about))
+            if isinstance(self.written, Exception):
+                raise self.written
+            return self.written
+
+        patch = mock.patch.object(chat, "follow_up", write)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_due(self, person="carol"):
+        """One look at what is due, when `person`'s follow-up is. Returns what follow_ups returned, and the doors it used."""
+        due = {"due": [{"id": 7, "person": person, "about": "ask how the dentist went"}], "said": "s7"}      # each door reads its own part
+        FakeSubroutiner.answer = (200, due)
+        with mock.patch("builtins.print"):
+            went = bot.follow_ups({"+15550001": "Carol"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message")
+        return went, [(path, body) for path, _, body in FakeSubroutiner.seen]
+
+    def test_what_is_due_is_written_by_the_chat_then_taken_then_sent(self):
+        went, doors = self.run_due()
+        self.assertEqual((went, self.asked), (True, [("Carol", "ask how the dentist went")]))
+        self.assertEqual(self.sent, [("+15550001", "how'd the dentist go?")])
+        self.assertEqual(doors, [("/due", {}), ("/taken", {"id": 7}), ("/sent", {"said": "s7"})])
+
+    def test_one_the_agent_leaves_is_taken_and_nothing_is_sent(self):
+        self.written = None
+        went, doors = self.run_due()
+        self.assertEqual((went, self.sent, [path for path, _ in doors]), (True, [], ["/due", "/taken"]))
+
+    def test_one_that_couldnt_be_written_stays_due(self):
+        self.written = OSError("the model is down")
+        went, doors = self.run_due()
+        self.assertEqual((went, self.sent, doors), (False, [], [("/due", {})]))
+
+    def test_a_send_that_fails_is_never_tried_again_or_counted_as_sent(self):
+        with mock.patch.object(imessage, "send", side_effect=OSError("Messages")):
+            went, doors = self.run_due()
+        self.assertEqual((went, [path for path, _ in doors]), (False, ["/due", "/taken"]))
+
+    def test_someone_no_longer_in_contacts_is_never_texted(self):
+        went, doors = self.run_due("dave")
+        self.assertEqual((went, self.asked, self.sent, doors), (True, [], [], [("/due", {})]))
+
+
 class PhotosTest(Fakes, unittest.TestCase):
     """A photo sent with a text: orchestra keeps it for the chat, where its line goes under the
     person's words; subroutiner is handed the words and the photo itself."""

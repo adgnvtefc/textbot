@@ -1,0 +1,3 @@
+description = "When a follow-up is due the bot asks how it went, and sends nothing if it was cancelled meanwhile."
+run = "/usr/bin/python3 {helpers_dir}/chats.py writes-the-follow-up-or-leaves-it"
+times = 3

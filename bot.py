@@ -12,6 +12,10 @@ one more turn of that person's chat, which orchestra keeps and runs (chat.py). s
 separate system that textbot uses: it is handed the person's name, their words and their photos,
 and hands back a reply or nothing. textbot keeps nothing for it.
 
+The bot can also text first. While chatting, its agent can ask to get back to someone later
+(tools.py); subroutiner keeps the time and the note. Once a minute the bot asks what is due, and
+the agent writes the text then, or decides the moment has passed (follow_ups()).
+
 A photo sent with a text is handed to orchestra first, which keeps it in the person's symphony
 (textbot's) and gives back one line that stands for it (with_photos()). The chat gets the text
 with that line under the person's words, and its agent is shown the photo itself. subroutiner
@@ -41,7 +45,9 @@ OWN_ENV = HERE / ".env"                            # textbot's own tokens, one p
 CONTACTS = HERE / "contacts.json"
 SUBROUTINER = "http://127.0.0.1:8796/message"
 OFFER_SECONDS = 180              # how long subroutiner gets to answer. It asks the model too; if it is slower than this, the text is answered as chat
-SENT_SECONDS = 20                # telling subroutiner its reply went out
+SENT_SECONDS = 20                # telling subroutiner its reply went out, and asking it about follow-ups
+FOLLOW_SECONDS = 60              # how often to ask which follow-ups are due
+RETRY_SECONDS = 600              # and after one couldn't be written: each try adds to that person's chat
 POLL_SECONDS = 2
 MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
 NO_WORDS = "(They sent a photo with no words.)"
@@ -67,6 +73,14 @@ def allowlist():
     return {handle: name for name, handle in json.loads(CONTACTS.read_text()).get("chat", {}).items()}
 
 
+def ask(url, body, token, seconds):
+    """One request to subroutiner. Returns its answer."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=seconds) as resp:
+        return json.load(resp)
+
+
 def offer(name, words, jpegs, token, url=SUBROUTINER):
     """Give subroutiner the first look at a text. Returns (reply, said): the reply it wants sent,
     when the text was for it (about a reminder, STOP, ...), and the id to hand back once that
@@ -83,12 +97,9 @@ def offer(name, words, jpegs, token, url=SUBROUTINER):
     body = {"from": name, "text": words}
     if jpegs:
         body["photos"] = [base64.b64encode(jpeg).decode() for jpeg in jpegs]
-    request = urllib.request.Request(url, data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(request, timeout=OFFER_SECONDS) as resp:
-            answer = json.load(resp)
-            reply, said = answer.get("reply"), answer.get("said")
+        answer = ask(url, body, token, OFFER_SECONDS)
+        reply, said = answer.get("reply"), answer.get("said")
     except Exception as e:      # off, slow, or a bad answer: never a reason not to reply
         print(f"subroutiner didn't answer ({type(e).__name__}); answering as chat")
         return None, None
@@ -101,12 +112,35 @@ def went_out(said, token, url=SUBROUTINER):
     """Tell subroutiner the reply it handed over (the one with the id `said`) reached the person.
     Until it hears this, subroutiner doesn't count the reply as said: a draft in it can't be
     confirmed. Never raises: the text has gone out either way."""
-    request = urllib.request.Request(url.rsplit("/", 1)[0] + "/sent", data=json.dumps({"said": said}).encode(),
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
-        urllib.request.urlopen(request, timeout=SENT_SECONDS).close()
+        ask(url.rsplit("/", 1)[0] + "/sent", {"said": said}, token, SENT_SECONDS)
     except Exception as e:
         print(f"couldn't tell subroutiner its reply went out ({type(e).__name__})")
+
+
+def follow_ups(allowed, keys, url=SUBROUTINER):
+    """Text everyone whose follow-up is due, if the chat agent still thinks it should. Returns
+    False if one couldn't be written, which leaves it due. Taking it (/taken) comes before the
+    send, so a text that may have gone out is never sent twice; subroutiner counts it as sent
+    only after went_out."""
+    doors, token = url.rsplit("/", 1)[0], keys["subroutiner"]
+    handles = {name.lower(): (name, handle) for handle, name in allowed.items()}
+    try:
+        for due in ask(doors + "/due", {}, token, SENT_SECONDS)["due"]:
+            if due["person"] not in handles:      # no longer someone the bot talks to
+                continue
+            name, handle = handles[due["person"]]
+            text = chat.follow_up(name, due["about"], keys["api_key"], keys["prompt"])
+            alive()
+            said = ask(doors + "/taken", {"id": due["id"]}, token, SENT_SECONDS)["said"]
+            print(f"{name}: a follow-up, {f'{len(text)} chars out' if text else 'left unsent'}")
+            if text:
+                imessage.send(handle, text)
+                went_out(said, token, url)
+    except Exception as e:      # only the error's type: its words can hold a number
+        print(f"follow-ups: {type(e).__name__}")
+        return False
+    return True
 
 
 def alive():
@@ -208,6 +242,15 @@ def answer(message, name, keys):
     report("reply", {"ok": True, "seconds": round(time.monotonic() - started, 1)})
 
 
+def people(allowed):
+    """The allowlist as it is in the file now; `allowed`, the last good one, if the file is half-saved."""
+    try:
+        return allowlist()
+    except (OSError, ValueError) as e:
+        print(f"can't read {CONTACTS.name}, still using the last allowlist: {e}")
+        return allowed
+
+
 def main():
     try:
         allowed = allowlist()
@@ -235,14 +278,12 @@ def main():
         sys.exit(f"port {HEALTH_PORT} is taken: is another bot.py already running?")
     print(f"watching from message {last}; answering {sorted(allowed.values())} as agents/chat.md says ({agent['model']}), through orchestra at {chat.URL}; health on 127.0.0.1:{HEALTH_PORT}; "
           f"subroutiner {'gets the first look' if keys['subroutiner'] else 'is off (no NOTIFY_TOKEN_SUBROUTINER in .env)'}")
+    look = 0                                # when to next ask what follow-ups are due
     while True:
         alive()
         new = imessage.new_messages(db, last)
         if new:
-            try:
-                allowed = allowlist()       # picks up edits; a half-saved file keeps the last good list
-            except (OSError, ValueError) as e:
-                print(f"can't read {CONTACTS.name}, still using the last allowlist: {e}")
+            allowed = people(allowed)       # picks up edits
         for rowid, handle, text, pictures in new:
             last = rowid                    # advance even when we skip, so nothing repeats
             name = allowed.get(handle)
@@ -253,6 +294,9 @@ def main():
             except Exception as e:          # log and skip; one bad message shouldn't kill the bot
                 # Errors can quote the number (a timed-out osascript prints its whole command), so swap in the name.
                 print(f"error on message {rowid}: {str(getattr(e, 'stderr', '') or e).replace(handle, name)}")
+        if keys["subroutiner"] and time.monotonic() >= look:      # after the texts: what they just said may settle it
+            allowed = people(allowed)
+            look = time.monotonic() + (FOLLOW_SECONDS if follow_ups(allowed, keys) else RETRY_SECONDS)
         time.sleep(POLL_SECONDS)
 
 

@@ -10,6 +10,7 @@ any other way.
     keep_photo(name, jpeg) hand orchestra a photo to keep in that person's symphony; the answer is one line
                           that stands for the photo in a message ("artifact: photo e23kgl: a red apple")
     reply(name, text)     the model's answer to a text, as one turn of that person's chat session
+    follow_up(name, about) the model's text to someone it asked to get back to, or None if the moment has passed
     saw(name, text, said) tell the chat session about an exchange subroutiner handled, with no model call
 
 Which session is whose is kept in chats.json beside this file (private: gitignored, this account
@@ -29,6 +30,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -46,6 +48,9 @@ BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\
 NOT_FOUND = 404
 REFUSED = range(400, 500)        # orchestra's answers that mean "not this request", as against "not now" (500 and up)
 ARTIFACT = re.compile(r"artifact: [a-z]+ [a-z0-9]{6}: \S.*")     # a line that stands for a photo (orchestra writes them: keep_photo)
+# What the chat agent reads when a follow-up it asked for (tools.py) is due.
+DUE = ("[This is not from them. You asked to get back to them now: {about}. Write the text to send them, as you always talk to them. "
+       "If it no longer makes sense after what was said since, answer with only the word SKIP.]")
 # What orchestra shows every session in a person's symphony.
 CONDUCTOR = "# {name}\nThis symphony is one person, {name}: their chat with textbot, and the photos they have sent it.\n"
 
@@ -87,7 +92,9 @@ def open_symphony(name, key):
 def reply(name, text, key, prompt):
     """The model's answer to `text` from `name`: one more turn of their chat session, or the
     first turn of a new one. `key` is the model server's key; `prompt` is agent()'s
-    fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing)."""
+    fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing).
+    The model reads the time before each message, since "tomorrow" means nothing without it."""
+    text = f"[It is {datetime.now():%A %Y-%m-%d %H:%M}] {text}"
     mine, result = chats().get(name), None
     earlier = mine["session"] if mine else None
     if mine and mine["prompt"] == prompt:
@@ -105,6 +112,14 @@ def reply(name, text, key, prompt):
     if result.get("outcome") != "answered" or not answer:
         raise ValueError(f"the model gave no answer to send ({result.get('outcome')})")
     return answer
+
+
+def follow_up(name, about, key, prompt):
+    """The text to send `name` now that a follow-up is due: `about` is the note the chat agent left
+    itself. One more turn of their chat, so it knows all that was said since. Returns None when
+    the agent decides to leave it."""
+    answer = reply(name, DUE.format(about=about), key, prompt)
+    return None if re.fullmatch(r"\W*skip\W*", answer, re.IGNORECASE) else answer
 
 
 def begin(name, text, key, earlier):

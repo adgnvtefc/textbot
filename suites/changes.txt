@@ -6,3 +6,10 @@
 2026-12-28 15:28 | added  | chat-agent/what-they-ask-it-to-keep-lasts-until-they-drop-it | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
 2026-12-28 15:28 | added  | chat-agent/helpers | At the user's direction: these were checked by hand with throwaway scripts whenever the chat agent changed.
 2026-12-28 15:30 | edited | chat-agent/helpers | The bot said it already knew something it had just been told; the case now fails on that. | old version kept as helpers_old
+2026-12-28 16:14 | edited | chat-agent/helpers | cases for follow-ups, with a stand-in for subroutiner | removed earlier copies helpers_old (git holds them); old version kept as helpers_old
+2026-12-28 16:14 | added  | chat-agent/follows-up-when-a-friend-would | the bot can now text first
+2026-12-28 16:14 | added  | chat-agent/writes-the-follow-up-or-leaves-it | the bot can now text first
+2026-12-28 16:14 | added  | chat-agent/stops-checking-in-when-told-to | the bot can now text first
+2026-12-28 16:16 | edited | chat-agent/helpers | days in words, and any wording of how did it go | old version kept as helpers_old2
+2026-12-28 16:19 | edited | chat-agent/helpers | a follow-up is due the evening after, and nearby days are named in words | old version kept as helpers_old3
+2026-12-28 16:22 | edited | chat-agent/helpers | bullet points in a message aren't the bot's workings | old version kept as helpers_old4

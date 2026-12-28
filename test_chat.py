@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import tempfile
+import re
 import threading
 import unittest
 import urllib.error
@@ -22,10 +23,13 @@ BASE = "/textbot/symphonies"
 
 class FakeGateway(BaseHTTPRequestHandler):
     """Answers like orchestra's gateway. `seen` is every request; `answers` are the turns' results, in order."""
-    seen, answers, missing, unreadable, down = [], [], set(), set(), False
+    seen, answers, missing, unreadable, down, stamps = [], [], set(), set(), False, []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "message" in body:      # every message begins with the time it was sent; the tests compare the rest
+            FakeGateway.stamps.append(re.match(r"\[It is [A-Z][a-z]+ \d{4}-\d\d-\d\d \d\d:\d\d\] ", body["message"]).group())
+            body["message"] = body["message"][len(FakeGateway.stamps[-1]):]
         FakeGateway.seen.append((self.path, self.headers["Authorization"], body))
         if any(session in self.path for session in FakeGateway.missing) or body.get("continues") in FakeGateway.missing:
             status, result = 404, {"error": "no such session"}
@@ -85,6 +89,16 @@ class ChatTest(unittest.TestCase):
         self.assertTrue(all(key == f"Bearer {KEY}" for _, key, _ in FakeGateway.seen))
         self.assertEqual(chat.chats(), {"carol": {"session": "chat-1", "prompt": "p1"}})
         self.assertEqual(chat.CHATS.stat().st_mode & 0o777, 0o600)
+
+    def test_a_follow_up_is_a_turn_of_their_chat_and_the_agent_can_leave_it(self):
+        FakeGateway.answers = [said("good luck!"), said("how'd the dentist go?"), said("SKIP."), said("Skip the gym today?")]
+        chat.reply("carol", "dentist tomorrow", KEY, "p1")
+        self.assertEqual(chat.follow_up("carol", "ask how the dentist went", KEY, "p1"), "how'd the dentist go?")
+        path, _, body = FakeGateway.seen[-1]
+        self.assertEqual(path, f"{BASE}/carol/sessions/chat-1/turns")
+        self.assertIn("You asked to get back to them now: ask how the dentist went.", body["message"])
+        self.assertIsNone(chat.follow_up("carol", "ask how the dentist went", KEY, "p1"))
+        self.assertEqual(chat.follow_up("carol", "the gym", KEY, "p1"), "Skip the gym today?")     # only the word alone means that
 
     def test_each_person_has_their_own_session(self):
         FakeGateway.answers = [said("hi carol", "chat-1"), said("hi dave", "chat-2"), said("again", "chat-1")]
