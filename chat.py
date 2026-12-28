@@ -1,9 +1,10 @@
 """The chatbot's conversation with each person, kept and run by orchestra.
 
-Each person has a symphony in orchestra, named after them. It is the same one subroutiner keeps
-their reminders in: each reminder is a session there, and their chat is one more, long-lived
-session. orchestra runs the model and keeps the conversation; this file only asks, over HTTP to
-its always-on gateway (port 8001). Nothing in textbot calls a model any other way.
+Each person has a symphony in orchestra, named after them, under the app "textbot". Their chat
+is one long-lived session there, and the photos they send are kept there. Nothing but textbot
+puts anything in these symphonies. orchestra runs the model and keeps the conversation; this
+file only asks, over HTTP to its always-on gateway (port 8001). Nothing in textbot calls a model
+any other way.
 
     agent()               read the chat agent's file, agents/chat.md: which model it names, and a fingerprint of its instructions
     keep_photo(name, jpeg) hand orchestra a photo to keep in that person's symphony; the answer is one line
@@ -33,9 +34,7 @@ from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 URL = os.environ.get("ORCHESTRA_URL", "http://127.0.0.1:8001")
-# The name orchestra files the symphony under. It is subroutiner's, because a person's chat lives
-# in the same symphony as their reminders, and subroutiner made that symphony first.
-APP = os.environ.get("ORCHESTRA_APP", "subroutiner")
+APP = os.environ.get("ORCHESTRA_APP", "textbot")     # the name orchestra files everything of textbot's under (a rehearsal uses another)
 AGENT = "chat"
 AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # the chat agent, whole. Hand-written and private; nothing here writes it
 CHATS = HERE / "chats.json"                      # {name: {"session": its id, "prompt": the instructions it began with}}
@@ -47,9 +46,8 @@ BEGAN_WITH = "---\nmodel: Qwen3.8-27B-MLX-8bit\ntemperature: null\nmax_steps: 1\
 NOT_FOUND = 404
 REFUSED = range(400, 500)        # orchestra's answers that mean "not this request", as against "not now" (500 and up)
 ARTIFACT = re.compile(r"artifact: [a-z]+ [a-z0-9]{6}: \S.*")     # a line that stands for a photo (orchestra writes them: keep_photo)
-# Said by whichever of textbot and subroutiner meets a person first; orchestra shows it to every session.
-CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
-             "and each reminder subroutiner sends them is another.\n")
+# What orchestra shows every session in a person's symphony.
+CONDUCTOR = "# {name}\nThis symphony is one person, {name}: their chat with textbot, and the photos they have sent it.\n"
 
 
 def agent(path=None):
@@ -74,8 +72,8 @@ def keep_photo(name, jpeg, key):
     first thing of theirs). `jpeg`: the photo's bytes (photos.jpeg). One model call there
     describes it, with the model the chat agent's file names (read now, as orchestra reads it at
     every turn, so the two never ask for different models). Returns the line that stands for the
-    photo: put it in the message on a line of its own, and whichever agent reads that message is
-    shown the photo itself."""
+    photo: put it in the message on a line of its own, and the chat agent that reads that message
+    is shown the photo itself."""
     open_symphony(name, key)
     body = {"image": base64.b64encode(jpeg).decode(), "model": agent()["model"]}
     return post(f"/{APP}/symphonies/{quote(name, safe='')}/photos", body, key, PHOTO_SECONDS)["line"]

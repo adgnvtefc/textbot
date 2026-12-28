@@ -14,7 +14,6 @@ from pathlib import Path
 from unittest import mock
 
 import imessage
-import notes
 import notify
 
 JEWELS, OTHER = "test-token-jewels", "test-token-other"
@@ -25,7 +24,6 @@ class NotifyTest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.sent, self.reported = [], []
         self.real = imessage.send, notify.report, notify.CONTACTS
-        self.real_notes, notes.FILE = notes.FILE, self.dir / "notes.jsonl"     # never the real notes
         imessage.last_send_failed = False
         imessage.send = lambda handle, text: self.sent.append((handle, text))
         notify.report = lambda app, name, result: self.reported.append((app, name, result))
@@ -40,7 +38,6 @@ class NotifyTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         imessage.send, notify.report, notify.CONTACTS = self.real
-        notes.FILE = self.real_notes
 
     def post(self, body, token=JEWELS, path="/notify", raw=None):
         data = raw if raw is not None else json.dumps(body).encode()
@@ -54,14 +51,10 @@ class NotifyTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
-    def test_a_text_sent_with_a_note_leaves_that_note_and_a_failed_or_plain_one_leaves_none(self):
-        note = {"category": "delivered", "reminder": 3, "session": "s-3"}
-        self.assertEqual(self.post({"to": "alice", "text": "gym", "note": note})[0], 200)
-        self.assertEqual(self.post({"to": "alice", "text": "again", "note": note})[0], 429)      # not sent: no note
-        self.assertEqual(self.post({"to": "carol", "text": "no note given"})[0], 200)
-        kept = [{key: n[key] for key in n if key != "at"} for n in notes.recent("alice")]
-        self.assertEqual(kept, [{"who": "alice", "rowid": None, **note}])
-        self.assertEqual(notes.recent("carol"), [])
+    def test_anything_else_an_app_adds_to_a_send_is_ignored(self):
+        self.assertEqual(self.post({"to": "alice", "text": "gym", "note": {"category": "delivered"}})[0], 200)
+        self.assertEqual(self.sent, [("+15550001", "gym")])
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["contacts.json"])      # and nothing is kept about it
 
     def test_sends_to_the_named_contact(self):
         self.assertEqual(self.post({"to": "Alice ", "text": "bob sent you a message"})[0], 200)

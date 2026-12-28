@@ -8,18 +8,20 @@ take effect without a restart. Logs say the name, never the number.
 
 Before the model answers a text, subroutiner gets the first look (see offer()): if the text is
 about a reminder, subroutiner handles it and its reply is what gets sent. Otherwise the text is
-one more turn of that person's chat, which orchestra keeps and runs (chat.py). Every message
-answered gets a note in notes.jsonl (notes.py): what kind of message it was, never its words.
+one more turn of that person's chat, which orchestra keeps and runs (chat.py). subroutiner is a
+separate system that textbot uses: it is handed the person's name, their words and their photos,
+and hands back a reply or nothing. textbot keeps nothing for it.
 
 A photo sent with a text is handed to orchestra first, which keeps it in the person's symphony
-and gives back one line that stands for it (with_photos()). The text then goes on with that line
-under the person's words, to subroutiner and to the chat alike; the agent that reads it is shown
-the photo itself. textbot keeps no photo.
+(textbot's) and gives back one line that stands for it (with_photos()). The chat gets the text
+with that line under the person's words, and its agent is shown the photo itself. subroutiner
+gets the words and the photo itself, as a JPEG. No photo is kept in this folder.
 
     GET http://127.0.0.1:8766/health   "ok" while the loop is running, for monitor-hub's Services
 Each reply is reported to catseye as a "reply" event: whether it worked and how long it took
 (never who, never what was said).
 """
+import base64
 import json
 import os
 import sys
@@ -31,7 +33,6 @@ from pathlib import Path
 
 import chat
 import imessage
-import notes
 import photos
 
 HERE = Path(__file__).resolve().parent
@@ -41,7 +42,6 @@ CONTACTS = HERE / "contacts.json"
 SUBROUTINER = "http://127.0.0.1:8796/message"
 OFFER_SECONDS = 180              # subroutiner asks the model too: its sorting gives up at 60 s and its agent's turn at 100 s, so it answers first
 POLL_SECONDS = 2
-HISTORY = 20                     # how many of a person's latest notes subroutiner is given
 MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
 NO_WORDS = "(They sent a photo with no words.)"
 UNREADABLE = "(They sent a photo that couldn't be opened.)"
@@ -66,30 +66,30 @@ def allowlist():
     return {handle: name for name, handle in json.loads(CONTACTS.read_text()).get("chat", {}).items()}
 
 
-def offer(name, text, token, url=SUBROUTINER):
-    """Give subroutiner the first look at a text. Returns (reply, note): the reply it wants sent,
-    when the text was for it (about a reminder, STOP, ...), and its note on the exchange. The
-    reply is None when the text is ordinary chat, or subroutiner is off or not answering: then
-    it goes to the person's chat.
+def offer(name, words, jpegs, token, url=SUBROUTINER):
+    """Give subroutiner the first look at a text. Returns the reply it wants sent, when the text
+    was for it (about a reminder, STOP, ...). Returns None when the text is ordinary chat, or
+    subroutiner is off or not answering: then it goes to the person's chat.
 
-    What is passed on: the sender's name, this one text, and the notes on their latest messages
-    (notes.py: kinds of message, no words). Whatever comes back can only go to the person who
-    just texted. `token` is the one textbot and subroutiner share (NOTIFY_TOKEN_SUBROUTINER in
-    .env); without it nothing is offered.
+    What is passed on: the sender's name, their words, and the photos they sent with them
+    (`jpegs`: each one's bytes, from photos.jpeg). Whatever comes back can only go to the person
+    who just texted. `token` is the one textbot made for subroutiner (NOTIFY_TOKEN_SUBROUTINER
+    in .env); without it nothing is offered.
     """
     if not token:
-        return None, None
-    body = {"from": name, "text": text, "recent": notes.recent(name, HISTORY)}
+        return None
+    body = {"from": name, "text": words}
+    if jpegs:
+        body["photos"] = [base64.b64encode(jpeg).decode() for jpeg in jpegs]
     request = urllib.request.Request(url, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(request, timeout=OFFER_SECONDS) as resp:
-            answer = json.load(resp)
-        reply, note = answer.get("reply"), answer.get("note")
+            reply = json.load(resp).get("reply")
     except Exception as e:      # off, slow, or a bad answer: never a reason not to reply
         print(f"subroutiner didn't answer ({type(e).__name__}); answering as chat")
-        return None, None
-    return (reply.strip(), note) if isinstance(reply, str) and reply.strip() else (None, None)
+        return None
+    return reply.strip() if isinstance(reply, str) and reply.strip() else None
 
 
 def alive():
@@ -100,24 +100,26 @@ def alive():
 
 
 def with_photos(name, text, pictures, key):
-    """The text as subroutiner and the model get it: the person's words, then one line for each
-    photo they sent with them. `pictures`: where Messages keeps the photos (imessage.photos).
-    Each is turned into a plain JPEG (photos.py) and handed to orchestra to keep (chat.keep_photo),
-    which answers with its line. A photo that can't be opened or kept becomes a line saying so:
-    the person still gets an answer."""
+    """Returns (the text as the chat gets it, the photos as JPEGs). The text is the person's
+    words, then one line for each photo they sent with them. `pictures`: where Messages keeps
+    the photos (imessage.photos). Each is turned into a plain JPEG (photos.py) and handed to
+    orchestra to keep in the person's symphony (chat.keep_photo), which answers with its line. A
+    photo that can't be opened or kept becomes a line saying so: the person still gets an answer.
+    The JPEGs are the ones that could be opened, for subroutiner (offer)."""
     if not pictures:
-        return text
-    lines = []
+        return text, []
+    lines, jpegs = [], []
     for path in pictures[:MAX_PHOTOS]:
         try:
-            lines.append(chat.keep_photo(name, photos.jpeg(path), key))
+            jpegs.append(photos.jpeg(path))
+            lines.append(chat.keep_photo(name, jpegs[-1], key))
         except Exception as e:      # only the error's type: its words can hold a path or what a server said
             print(f"{name}: a photo couldn't be kept ({type(e).__name__})")
             lines.append(UNREADABLE)
         alive()
     if len(pictures) > MAX_PHOTOS:
         lines.append(f"(And {len(pictures) - MAX_PHOTOS} more that weren't looked at: {MAX_PHOTOS} photos at a time is the most.)")
-    return "\n".join([text or NO_WORDS, *lines])
+    return "\n".join([text or NO_WORDS, *lines]), jpegs
 
 
 def report(name, data):
@@ -170,17 +172,16 @@ def answer(message, name, keys):
     rowid, handle, text, pictures = message
     started = time.monotonic()
     try:
-        text = with_photos(name, text, pictures, keys["api_key"])
-        reply, note = offer(name, text, keys.get("subroutiner"))
+        whole, jpegs = with_photos(name, text, pictures, keys["api_key"])
+        reply = offer(name, text or "", jpegs, keys.get("subroutiner"))
         alive()
         taken = bool(reply)
         if not taken:
-            reply, note = chat.reply(name, text, keys["api_key"], keys["prompt"]), {"category": "chat"}
+            reply = chat.reply(name, whole, keys["api_key"], keys["prompt"])
         print(f"{name}: {'taken by subroutiner' if taken else 'chat'}, {len(reply)} chars out")
         imessage.send(handle, reply)
-        notes.add(name, note, rowid)      # after the send: a note says what the person was actually told
         if taken:
-            chat.saw(name, text, reply, keys["api_key"])     # so their chat knows this exchange happened
+            chat.saw(name, whole, reply, keys["api_key"])     # so their chat knows this exchange happened
     except Exception as e:
         # Only the error's type: messages can hold the contact's number (osascript's often do).
         report("reply", {"ok": False, "seconds": round(time.monotonic() - started, 1), "error": type(e).__name__})

@@ -3,19 +3,16 @@
 Nothing here touches Messages, the model, catseye or the real subroutiner: each test gets a
 fake send, a fake chat (chat.py's own tests cover orchestra) and a throwaway server standing in for subroutiner.
 """
+import base64
 import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import tempfile
-from pathlib import Path
-
 import bot
 import chat
 import imessage
-import notes
 import photos
 
 TOKEN = "test-token"
@@ -41,7 +38,7 @@ class FakeSubroutiner(BaseHTTPRequestHandler):
 
 
 class Fakes:
-    """What every test here starts with: a fake subroutiner, send, chat and catseye, and throwaway notes."""
+    """What every test here starts with: a fake subroutiner, send, chat and catseye."""
 
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSubroutiner)
@@ -54,8 +51,7 @@ class Fakes:
             self.asked.append((name, text, key, prompt))
             return "the model's answer"
 
-        for patch in (mock.patch.object(notes, "FILE", Path(tempfile.mkdtemp()) / "notes.jsonl"),     # never the real notes
-                      mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
+        for patch in (mock.patch.object(bot.offer, "__defaults__", (url,)),      # offer()'s url: the fake, not the real subroutiner
                       mock.patch.object(imessage, "send", lambda handle, text: self.sent.append((handle, text))),
                       mock.patch.object(bot, "report", lambda name, data: self.reported.append((name, data["ok"]))),
                       mock.patch.object(chat, "saw", lambda name, text, said, key: self.noted.append((name, text, said))),
@@ -74,21 +70,8 @@ class BotTest(Fakes, unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(self.reported, [("reply", True)])
         self.assertEqual(self.noted, [("carol", MESSAGE[2], 'Set #1: "stretch", on Mon Dec 14 at 9:00 PM.')])     # their chat is told it happened
-        # subroutiner is told the name and the text, never the number
-        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2], "recent": []})])
-
-    def test_each_answer_leaves_a_note_and_the_next_text_carries_the_latest_notes(self):
-        FakeSubroutiner.answer = (200, {"reply": "Not set yet. #3: ...", "note": {"category": "proposed", "reminder": 3, "session": "s-3", "words": "dropped"}})
-        bot.answer(MESSAGE, "carol", KEYS)
-        FakeSubroutiner.answer = (200, {"reply": None, "note": {"category": "chat"}})
-        bot.answer((42, "+15550001", "yes", []), "carol", KEYS)
-        bot.answer((43, "+15550002", "hi", []), "dave", KEYS)
-        kept = [{key: note[key] for key in note if key != "at"} for note in notes.recent("carol")]
-        self.assertEqual(kept, [{"who": "carol", "rowid": 41, "category": "proposed", "reminder": 3, "session": "s-3"},     # no words, nothing extra
-                                {"who": "carol", "rowid": 42, "category": "chat"}])                                  # the model's own answer
-        self.assertEqual([n["category"] for n in FakeSubroutiner.seen[1][2]["recent"]], ["proposed"])     # "yes" arrived with the note on the draft
-        self.assertEqual(FakeSubroutiner.seen[2][2]["recent"], [])                                        # and nobody gets another person's notes
-        self.assertEqual(notes.FILE.stat().st_mode & 0o777, 0o600)
+        # subroutiner is told the name and the text, never the number, and nothing else
+        self.assertEqual(FakeSubroutiner.seen, [("/message", f"Bearer {TOKEN}", {"from": "carol", "text": MESSAGE[2]})])
 
     def test_a_text_subroutiner_does_not_take_is_the_next_turn_of_the_persons_chat(self):
         bot.answer(MESSAGE, "carol", KEYS)
@@ -108,7 +91,7 @@ class BotTest(Fakes, unittest.TestCase):
         for answer in ((500, {"error": "broken"}), (401, {"error": "bad token"}), (200, b"not json"),
                        (200, {"reply": "   "}), (200, {"reply": ["not", "text"]}), (200, ["a list"])):
             FakeSubroutiner.answer = answer
-            self.assertEqual(bot.offer("carol", "hi", TOKEN), (None, None), answer)
+            self.assertIsNone(bot.offer("carol", "hi", [], TOKEN), answer)
         with mock.patch.object(bot.offer, "__defaults__", ("http://127.0.0.1:9/message",)):   # nothing listens there: subroutiner is off
             bot.answer(MESSAGE, "carol", KEYS)
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
@@ -130,7 +113,8 @@ class BotTest(Fakes, unittest.TestCase):
 
 
 class PhotosTest(Fakes, unittest.TestCase):
-    """A photo sent with a text: orchestra keeps it, and its line goes under the person's words."""
+    """A photo sent with a text: orchestra keeps it for the chat, where its line goes under the
+    person's words; subroutiner is handed the words and the photo itself."""
 
     def setUp(self):
         super().setUp()
@@ -145,11 +129,12 @@ class PhotosTest(Fakes, unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_the_photos_line_goes_under_the_words_to_subroutiner_and_then_to_the_chat(self):
+    def test_subroutiner_gets_the_words_and_the_photo_itself_and_the_chat_gets_the_photos_line(self):
         bot.answer((50, "+15550001", "what is this?", ["~/a/IMG_1.HEIC"]), "carol", KEYS)
         text = "what is this?\nartifact: photo abc001: a made-up photo"
         self.assertEqual(self.kept, [("carol", b"jpeg of ~/a/IMG_1.HEIC", "test-key")])     # kept under the name, with the gateway's key
-        self.assertEqual(FakeSubroutiner.seen[0][2]["text"], text)
+        # subroutiner: the words alone, and the JPEG in base64. The line names a photo in textbot's symphony, which is no use to it.
+        self.assertEqual(FakeSubroutiner.seen[0][2], {"from": "carol", "text": "what is this?", "photos": [base64.b64encode(b"jpeg of ~/a/IMG_1.HEIC").decode()]})
         self.assertEqual(self.asked, [("carol", text, "test-key", "p1")])
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
 
@@ -161,6 +146,7 @@ class PhotosTest(Fakes, unittest.TestCase):
 
     def test_a_photo_with_no_words_still_gets_an_answer(self):
         bot.answer((52, "+15550001", None, ["~/a/IMG_3.HEIC"]), "carol", KEYS)
+        self.assertEqual((FakeSubroutiner.seen[0][2]["text"], len(FakeSubroutiner.seen[0][2]["photos"])), ("", 1))     # subroutiner: no words, one photo
         self.assertEqual(self.asked[0][1], f"{bot.NO_WORDS}\nartifact: photo abc001: a made-up photo")
         self.assertEqual(self.sent, [("+15550001", "the model's answer")])
 
@@ -170,6 +156,7 @@ class PhotosTest(Fakes, unittest.TestCase):
         self.assertEqual(lines[:5], ["compare"] + [f"artifact: photo abc00{n}: a made-up photo" for n in range(1, 5)])
         self.assertEqual(lines[5], "(And 2 more that weren't looked at: 4 photos at a time is the most.)")
         self.assertEqual([jpeg for _, jpeg, _ in self.kept], [f"jpeg of ~/a/{n}.jpg".encode() for n in range(4)])
+        self.assertEqual(len(FakeSubroutiner.seen[0][2]["photos"]), 4)                    # the same four go to subroutiner
 
     def test_a_photo_that_cant_be_opened_or_kept_becomes_a_line_saying_so(self):
         def broken(path):
@@ -178,9 +165,11 @@ class PhotosTest(Fakes, unittest.TestCase):
         with mock.patch.object(photos, "jpeg", broken):
             bot.answer((54, "+15550001", "look", ["~/a/gone.heic"]), "carol", KEYS)
         self.assertEqual(self.asked[0][1], f"look\n{bot.UNREADABLE}")
+        self.assertNotIn("photos", FakeSubroutiner.seen[0][2])                            # a photo that couldn't be opened isn't handed on
         with mock.patch.object(chat, "keep_photo", mock.Mock(side_effect=OSError("orchestra is down"))):
             bot.answer((55, "+15550001", None, ["~/a/ok.heic"]), "carol", KEYS)
         self.assertEqual(self.asked[1][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
+        self.assertEqual(len(FakeSubroutiner.seen[1][2]["photos"]), 1)                    # one that opened but couldn't be kept here still is
         self.assertEqual(len(self.sent), 2)
 
     def test_each_slow_step_of_an_answer_tells_health_the_bot_is_alive(self):
@@ -190,7 +179,7 @@ class PhotosTest(Fakes, unittest.TestCase):
         self.assertEqual(beats, [1, 2, 2])      # after each photo, and after subroutiner's look
 
     def test_a_text_with_no_photo_is_passed_on_as_it_was(self):
-        self.assertEqual(bot.with_photos("carol", "hello", [], "test-key"), "hello")
+        self.assertEqual(bot.with_photos("carol", "hello", [], "test-key"), ("hello", []))
         self.assertEqual(self.kept, [])
 
 

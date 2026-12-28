@@ -1,4 +1,4 @@
-# Private: the token, real phone numbers, your own chat agent (agents/chat.md), and the notes on conversations.
+# Private: the token, real phone numbers, and your own chat agent (agents/chat.md).
 # The repo has .env.example, contacts.example.json and chat.example.md to show their shape.
 # system_prompt.txt is where the instructions lived before 2026-12-27; it is no longer read.
 .env

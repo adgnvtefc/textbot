@@ -17,7 +17,7 @@ from unittest import mock
 import chat
 
 KEY = "test-key"
-BASE = "/subroutiner/symphonies"
+BASE = "/textbot/symphonies"
 
 
 class FakeGateway(BaseHTTPRequestHandler):

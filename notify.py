@@ -3,7 +3,6 @@
     POST http://127.0.0.1:8765/notify
     Authorization: Bearer <that app's token from .env>
     {"to": "alice", "text": "bob sent you a message in Pixel Game"}
-    An app may add "note": {"category": ..., ...}: kept beside the conversation (notes.py), never sent.
 
     GET  /health    "ok", or "issues: last send failed", for monitor-hub's Services list
 
@@ -23,7 +22,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import imessage
-import notes
 
 HERE = Path(__file__).resolve().parent
 ENV_FILE = HERE / ".env"
@@ -123,7 +121,6 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"send to {self.app}/{name} failed: {getattr(e, 'stderr', '') or e}")
                 return 502, {"error": "sending failed"}
             self.server.last_sent[key] = time.monotonic()
-        notes.add(name, data.get("note"))     # what kind of text this was, for the app that sent it (never its words)
         print(f"sent {self.app}/{name} {len(text)} chars")
         return 200, {"ok": True}
 
