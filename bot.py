@@ -76,7 +76,7 @@ def offer(name, words, jpegs, token, url=SUBROUTINER):
     who just texted. `token` is the one textbot made for subroutiner (NOTIFY_TOKEN_SUBROUTINER
     in .env); without it nothing is offered.
     """
-    if not token:
+    if not token or not (words.strip() or jpegs):     # nothing to hand over: no words, and no photo that could be opened
         return None
     body = {"from": name, "text": words}
     if jpegs:

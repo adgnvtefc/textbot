@@ -166,11 +166,15 @@ class PhotosTest(Fakes, unittest.TestCase):
             bot.answer((54, "+15550001", "look", ["~/a/gone.heic"]), "carol", KEYS)
         self.assertEqual(self.asked[0][1], f"look\n{bot.UNREADABLE}")
         self.assertNotIn("photos", FakeSubroutiner.seen[0][2])                            # a photo that couldn't be opened isn't handed on
+        with mock.patch.object(photos, "jpeg", broken):
+            bot.answer((57, "+15550001", None, ["~/a/gone.heic"]), "carol", KEYS)       # no words and no photo that opened:
+        self.assertEqual(len(FakeSubroutiner.seen), 1)                                    # there is nothing to offer subroutiner
+        self.assertEqual(self.asked[1][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
         with mock.patch.object(chat, "keep_photo", mock.Mock(side_effect=OSError("orchestra is down"))):
             bot.answer((55, "+15550001", None, ["~/a/ok.heic"]), "carol", KEYS)
-        self.assertEqual(self.asked[1][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
+        self.assertEqual(self.asked[2][1], f"{bot.NO_WORDS}\n{bot.UNREADABLE}")
         self.assertEqual(len(FakeSubroutiner.seen[1][2]["photos"]), 1)                    # one that opened but couldn't be kept here still is
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.sent), 3)
 
     def test_each_slow_step_of_an_answer_tells_health_the_bot_is_alive(self):
         beats = []
