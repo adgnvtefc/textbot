@@ -132,17 +132,18 @@ class FollowUpsTest(Fakes, unittest.TestCase):
                 raise self.written
             return self.written
 
-        patch = mock.patch.object(chat, "follow_up", write)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(chat, "follow_up", write), mock.patch.dict(bot.not_before, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def run_due(self, person="carol"):
-        """One look at what is due, when `person`'s follow-up is. Returns what follow_ups returned, and the doors it used."""
-        due = {"due": [{"id": 7, "person": person, "about": "ask how the dentist went"}], "said": "s7"}      # each door reads its own part
-        FakeSubroutiner.answer = (200, due)
+    def run_due(self, *people):
+        """One look, when these people's follow-ups are due (their ids are 7, 8, ...). Returns what follow_ups returned, and the doors it used."""
+        due = [{"id": number, "person": person, "about": "ask how the dentist went"} for number, person in enumerate(people or ["carol"], 7)]
+        FakeSubroutiner.answer = (200, {"due": due, "said": "s7"})      # each door reads its own part
+        FakeSubroutiner.seen = []
         with mock.patch("builtins.print"):
-            went = bot.follow_ups({"+15550001": "Carol"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message")
-        return went, [(path, body) for path, _, body in FakeSubroutiner.seen]
+            more = bot.follow_ups({"+15550001": "Carol", "+15550002": "ben"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message")
+        return more, [(path, body) for path, _, body in FakeSubroutiner.seen]
 
     def test_what_is_due_is_written_by_the_chat_then_taken_then_sent(self):
         went, doors = self.run_due()
@@ -155,19 +156,41 @@ class FollowUpsTest(Fakes, unittest.TestCase):
         went, doors = self.run_due()
         self.assertEqual((went, self.sent, [path for path, _ in doors]), (True, [], ["/due", "/taken"]))
 
-    def test_one_that_couldnt_be_written_stays_due(self):
+    def test_one_that_couldnt_be_written_stays_due_and_holds_up_nobody_else(self):
         self.written = OSError("the model is down")
-        went, doors = self.run_due()
-        self.assertEqual((went, self.sent, doors), (False, [], [("/due", {})]))
+        more, doors = self.run_due("carol", "ben")
+        self.assertEqual((more, self.sent, doors), (True, [], [("/due", {})]))
+        self.written = "how'd it go?"
+        self.run_due("carol", "ben")
+        self.assertEqual(self.sent, [("+15550002", "how'd it go?")])          # carol's is left alone for a while
+        self.assertFalse(self.run_due("carol", "ben")[0])
+        with mock.patch.object(bot.time, "monotonic", return_value=bot.time.monotonic() + bot.RETRY_SECONDS + 1):
+            self.run_due("carol")
+        self.assertEqual(self.sent[-1][0], "+15550001")
 
     def test_a_send_that_fails_is_never_tried_again_or_counted_as_sent(self):
         with mock.patch.object(imessage, "send", side_effect=OSError("Messages")):
-            went, doors = self.run_due()
-        self.assertEqual((went, [path for path, _ in doors]), (False, ["/due", "/taken"]))
+            _, doors = self.run_due()
+        self.assertEqual([path for path, _ in doors], ["/due", "/taken"])
+
+    def test_nothing_is_sent_when_subroutiner_no_longer_has_it_or_is_off(self):
+        real = bot.ask
+
+        def gone(url, *rest):
+            if url.endswith("/taken"):
+                raise OSError("404: switched off while it was being written")
+            return real(url, *rest)
+
+        with mock.patch.object(bot, "ask", gone):
+            self.run_due()
+        FakeSubroutiner.answer = (500, {})
+        with mock.patch("builtins.print"):
+            self.assertFalse(bot.follow_ups({"+15550001": "Carol"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message"))
+        self.assertEqual(self.sent, [])
 
     def test_someone_no_longer_in_contacts_is_never_texted(self):
-        went, doors = self.run_due("dave")
-        self.assertEqual((went, self.asked, self.sent, doors), (True, [], [], [("/due", {})]))
+        more, doors = self.run_due("dave")
+        self.assertEqual((more, self.asked, self.sent, doors), (False, [], [], [("/due", {})]))
 
 
 class PhotosTest(Fakes, unittest.TestCase):

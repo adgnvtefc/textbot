@@ -91,14 +91,15 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(chat.CHATS.stat().st_mode & 0o777, 0o600)
 
     def test_a_follow_up_is_a_turn_of_their_chat_and_the_agent_can_leave_it(self):
-        FakeGateway.answers = [said("good luck!"), said("how'd the dentist go?"), said("SKIP."), said("Skip the gym today?")]
+        FakeGateway.answers = [said("good luck!"), said("how'd the dentist go?"), said("SKIP."), said("SKIP - they said it was cancelled"), said("Skip the gym today?")]
         chat.reply("carol", "dentist tomorrow", KEY, "p1")
         self.assertEqual(chat.follow_up("carol", "ask how the dentist went", KEY, "p1"), "how'd the dentist go?")
         path, _, body = FakeGateway.seen[-1]
         self.assertEqual(path, f"{BASE}/carol/sessions/chat-1/turns")
         self.assertIn("You asked to get back to them now: ask how the dentist went.", body["message"])
         self.assertIsNone(chat.follow_up("carol", "ask how the dentist went", KEY, "p1"))
-        self.assertEqual(chat.follow_up("carol", "the gym", KEY, "p1"), "Skip the gym today?")     # only the word alone means that
+        self.assertIsNone(chat.follow_up("carol", "ask how the dentist went", KEY, "p1"))     # a reason is never texted to them
+        self.assertEqual(chat.follow_up("carol", "the gym", KEY, "p1"), "Skip the gym today?")     # words that only begin like it are
 
     def test_each_person_has_their_own_session(self):
         FakeGateway.answers = [said("hi carol", "chat-1"), said("hi dave", "chat-2"), said("again", "chat-1")]

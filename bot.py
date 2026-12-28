@@ -47,7 +47,7 @@ SUBROUTINER = "http://127.0.0.1:8796/message"
 OFFER_SECONDS = 180              # how long subroutiner gets to answer. It asks the model too; if it is slower than this, the text is answered as chat
 SENT_SECONDS = 20                # telling subroutiner its reply went out, and asking it about follow-ups
 FOLLOW_SECONDS = 60              # how often to ask which follow-ups are due
-RETRY_SECONDS = 600              # and after one couldn't be written: each try adds to that person's chat
+RETRY_SECONDS = 600              # and how long to leave one that couldn't be written: each try adds to that person's chat
 POLL_SECONDS = 2
 MAX_PHOTOS = 4                   # looked at in one message: the most orchestra shows a model in one turn
 NO_WORDS = "(They sent a photo with no words.)"
@@ -56,6 +56,7 @@ HEALTH_PORT = 8766
 STALE_SECONDS = 700              # healthy if the bot got somewhere this recently. The longest single step: a chat turn (300 s) that has to begin again (30 s, then 300 s)
 CATSEYE = "http://127.0.0.1:8790/v1/e"
 last_tick = time.monotonic()     # when the loop last went round; /health reads it
+not_before = {}                  # a follow-up's id -> when it may be tried (again)
 
 
 def load_env(path):
@@ -119,27 +120,33 @@ def went_out(said, token, url=SUBROUTINER):
 
 
 def follow_ups(allowed, keys, url=SUBROUTINER):
-    """Text everyone whose follow-up is due, if the chat agent still thinks it should. Returns
-    False if one couldn't be written, which leaves it due. Taking it (/taken) comes before the
-    send, so a text that may have gone out is never sent twice; subroutiner counts it as sent
-    only after went_out."""
+    """Deal with one follow-up that is due: the chat agent writes its text, or leaves it. Returns
+    True if there may be another. One at a time, so texts that came in meanwhile are read first.
+    Taking it (/taken) comes before the send, so a text that may have gone out is never sent
+    twice; subroutiner counts it as sent only after went_out. One that couldn't be written stays
+    due and is tried again in a while, and holds up nobody else's."""
     doors, token = url.rsplit("/", 1)[0], keys["subroutiner"]
     handles = {name.lower(): (name, handle) for handle, name in allowed.items()}
     try:
-        for due in ask(doors + "/due", {}, token, SENT_SECONDS)["due"]:
-            if due["person"] not in handles:      # no longer someone the bot talks to
-                continue
-            name, handle = handles[due["person"]]
-            text = chat.follow_up(name, due["about"], keys["api_key"], keys["prompt"])
-            alive()
-            said = ask(doors + "/taken", {"id": due["id"]}, token, SENT_SECONDS)["said"]
-            print(f"{name}: a follow-up, {f'{len(text)} chars out' if text else 'left unsent'}")
-            if text:
-                imessage.send(handle, text)
-                went_out(said, token, url)
-    except Exception as e:      # only the error's type: its words can hold a number
-        print(f"follow-ups: {type(e).__name__}")
+        ready = [due for due in ask(doors + "/due", {}, token, SENT_SECONDS)["due"]
+                 if due["person"] in handles and time.monotonic() >= not_before.get(due["id"], 0)]
+    except Exception as e:      # off or slow: ask again next time
+        print(f"couldn't ask subroutiner what follow-ups are due ({type(e).__name__})")
         return False
+    if not ready:
+        return False
+    due, (name, handle) = ready[0], handles[ready[0]["person"]]
+    not_before[due["id"]] = time.monotonic() + RETRY_SECONDS
+    try:
+        text = chat.follow_up(name, due["about"], keys["api_key"], keys["prompt"])
+        said = ask(doors + "/taken", {"id": due["id"]}, token, SENT_SECONDS)["said"]
+        print(f"{name}: a follow-up, {f'{len(text)} chars out' if text else 'left unsent'}")
+        if text:
+            imessage.send(handle, text)
+            went_out(said, token, url)
+    except Exception as e:      # only the error's type: its words can hold a number
+        print(f"{name}: a follow-up didn't go out ({type(e).__name__})")
+    alive()
     return True
 
 
@@ -296,7 +303,7 @@ def main():
                 print(f"error on message {rowid}: {str(getattr(e, 'stderr', '') or e).replace(handle, name)}")
         if keys["subroutiner"] and time.monotonic() >= look:      # after the texts: what they just said may settle it
             allowed = people(allowed)
-            look = time.monotonic() + (FOLLOW_SECONDS if follow_ups(allowed, keys) else RETRY_SECONDS)
+            look = time.monotonic() + (0 if follow_ups(allowed, keys) else FOLLOW_SECONDS)
         time.sleep(POLL_SECONDS)
 
 

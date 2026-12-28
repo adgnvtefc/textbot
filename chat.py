@@ -119,7 +119,8 @@ def follow_up(name, about, key, prompt):
     itself. One more turn of their chat, so it knows all that was said since. Returns None when
     the agent decides to leave it."""
     answer = reply(name, DUE.format(about=about), key, prompt)
-    return None if re.fullmatch(r"\W*skip\W*", answer, re.IGNORECASE) else answer
+    # SKIP with a reason after it is still a SKIP; "Skip the gym today?" is a text
+    return None if re.match(r"\W*(SKIP\b|[Ss]kip\W*$)", answer) else answer
 
 
 def begin(name, text, key, earlier):
