@@ -211,8 +211,7 @@ def say(person, text):
     except Exception as e:      # only the error's type: its words can hold a number
         print(f"{person}: a text before the answer didn't go out ({type(e).__name__})")
         return "Error: it didn't go out. Carry on, and put it in your answer if it still matters."
-    texts.append(text)
-    alive()
+    texts.append(text)       # no alive() here: this runs in the door's thread, which ends, and its tick would go stale
     return "Sent: they have it now. Your answer goes out as the next text, so don't say this again in it."
 
 

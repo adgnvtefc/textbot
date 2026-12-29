@@ -7,8 +7,10 @@ import base64
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -232,6 +234,14 @@ class SayTest(Fakes, unittest.TestCase):
             return "they won!"
 
         self.assertEqual(self.answer(turn), ["ooh let me look", "they won!"])
+
+    def test_health_doesnt_say_stuck_some_minutes_after_such_a_text(self):
+        with mock.patch.object(bot, "STALE_SECONDS", 0.05):
+            self.answer(lambda: self.ask("ooh let me look") and "they won!")
+            time.sleep(0.1)
+            bot.alive()                                                         # the loop, going round as ever
+            with urllib.request.urlopen(self.url + "/health", timeout=5) as response:
+                self.assertEqual(response.read(), b"ok")
 
     def test_nobody_can_be_texted_but_the_person_being_answered_right_then(self):
         told = []
