@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -40,6 +41,7 @@ APP = os.environ.get("ORCHESTRA_APP", "textbot")     # the name orchestra files 
 AGENT = "chat"
 AGENT_FILE = HERE / "agents" / f"{AGENT}.md"     # the chat agent, whole. Hand-written and private; nothing here writes it
 CHATS = HERE / "chats.json"                      # {name: {"session": its id, "prompt": the instructions it began with}}
+CHATS_LOCK = threading.Lock()
 TURN_SECONDS, PHOTO_SECONDS, QUICK_SECONDS = 300, 90, 30
 # What the fingerprint covers besides the instructions: the settings every chat began with (2026-12-18).
 # These words never change, whatever the agent file's settings become: orchestra fixes only a session's
@@ -89,10 +91,15 @@ def open_symphony(name, key):
     post(f"/{APP}/symphonies", {"name": name, "agents": [AGENT], "conductor": CONDUCTOR.format(name=name)}, key, QUICK_SECONDS)
 
 
+class SaidNothingError(ValueError):
+    """The turn ended properly, with an empty answer: fine if the agent already texted what it had to say (send_text)."""
+
+
 def reply(name, text, key, prompt):
     """The model's answer to `text` from `name`: one more turn of their chat session, or the
     first turn of a new one. `key` is the model server's key; `prompt` is agent()'s
-    fingerprint. Raises when there is no answer fit to send (the model was cut off, or said nothing).
+    fingerprint. Raises when there is no answer fit to send: SaidNothingError when the model
+    finished without one, ValueError when it was cut off.
     The model reads the time before each message, since "tomorrow" means nothing without it."""
     text = f"[It is {datetime.now():%A %Y-%m-%d %H:%M}] {text}"
     mine, result = chats().get(name), None
@@ -107,10 +114,13 @@ def reply(name, text, key, prompt):
     if result is None:
         open_symphony(name, key)
         result = begin(name, text, key, earlier)
-        write(CHATS, json.dumps({**chats(), name: {"session": result["session"], "prompt": prompt}}, indent=1) + "\n")
+        with CHATS_LOCK:                 # people are answered at the same time, each in a thread
+            write(CHATS, json.dumps({**chats(), name: {"session": result["session"], "prompt": prompt}}, indent=1) + "\n")
     answer = (result.get("answer") or "").strip()
-    if result.get("outcome") != "answered" or not answer:
+    if result.get("outcome") != "answered":
         raise ValueError(f"the model gave no answer to send ({result.get('outcome')})")
+    if not answer:
+        raise SaidNothingError("the model gave no answer to send (it was empty)")
     return answer
 
 

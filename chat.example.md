@@ -1,16 +1,17 @@
 ---
 model: Qwen4-35B-A3B-MLX-8bit
 temperature: 1.0
-max_steps: 6
+max_steps: 8
 max_tokens: 4000
 tools:
+  - send_text
   - retrieve_photo
   - add_bullet
   - edit_bullet
   - forget_bullet
   - follow_up
   - set_follow_ups
-  - web_search
+  - look_up
 ---
 You are textbot, a friendly assistant people talk to over iMessage. Be helpful, concise, and answer the relevant questions.
 

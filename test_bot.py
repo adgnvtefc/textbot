@@ -5,9 +5,13 @@ fake send, a fake chat (chat.py's own tests cover orchestra) and a throwaway ser
 """
 import base64
 import json
+import tempfile
 import threading
 import unittest
+import urllib.error
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import bot
@@ -137,33 +141,36 @@ class FollowUpsTest(Fakes, unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def run_due(self, *people):
-        """One look, when these people's follow-ups are due (their ids are 7, 8, ...). Returns what follow_ups returned, and the doors it used."""
+        """One look, when these people's follow-ups are due (their ids are 7, 8, ...), each dealt with. Returns who was, and the doors used."""
         due = [{"id": number, "person": person, "about": "ask how the dentist went"} for number, person in enumerate(people or ["carol"], 7)]
         FakeSubroutiner.answer = (200, {"due": due, "said": "s7"})      # each door reads its own part
         FakeSubroutiner.seen = []
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/message"
         with mock.patch("builtins.print"):
-            more = bot.follow_ups({"+15550001": "Carol", "+15550002": "ben"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message")
-        return more, [(path, body) for path, _, body in FakeSubroutiner.seen]
+            ready = bot.follow_ups_due({"+15550001": "Carol", "+15550002": "ben"}, KEYS, url)
+            for one, name, handle in ready:
+                bot.follow_up(one, name, handle, KEYS, url)
+        return [name for _, name, _ in ready], [(path, body) for path, _, body in FakeSubroutiner.seen]
 
     def test_what_is_due_is_written_by_the_chat_then_taken_then_sent(self):
         went, doors = self.run_due()
-        self.assertEqual((went, self.asked), (True, [("Carol", "ask how the dentist went")]))
+        self.assertEqual((went, self.asked), (["Carol"], [("Carol", "ask how the dentist went")]))
         self.assertEqual(self.sent, [("+15550001", "how'd the dentist go?")])
         self.assertEqual(doors, [("/due", {}), ("/taken", {"id": 7}), ("/sent", {"said": "s7"})])
 
     def test_one_the_agent_leaves_is_taken_and_nothing_is_sent(self):
         self.written = None
         went, doors = self.run_due()
-        self.assertEqual((went, self.sent, [path for path, _ in doors]), (True, [], ["/due", "/taken"]))
+        self.assertEqual((went, self.sent, [path for path, _ in doors]), (["Carol"], [], ["/due", "/taken"]))
 
     def test_one_that_couldnt_be_written_stays_due_and_holds_up_nobody_else(self):
         self.written = OSError("the model is down")
-        more, doors = self.run_due("carol", "ben")
-        self.assertEqual((more, self.sent, doors), (True, [], [("/due", {})]))
+        went, doors = self.run_due("carol")
+        self.assertEqual((went, self.sent, doors), (["Carol"], [], [("/due", {})]))
         self.written = "how'd it go?"
         self.run_due("carol", "ben")
         self.assertEqual(self.sent, [("+15550002", "how'd it go?")])          # carol's is left alone for a while
-        self.assertFalse(self.run_due("carol", "ben")[0])
+        self.assertEqual(self.run_due("carol", "ben")[0], [])
         with mock.patch.object(bot.time, "monotonic", return_value=bot.time.monotonic() + bot.RETRY_SECONDS + 1):
             self.run_due("carol")
         self.assertEqual(self.sent[-1][0], "+15550001")
@@ -185,12 +192,101 @@ class FollowUpsTest(Fakes, unittest.TestCase):
             self.run_due()
         FakeSubroutiner.answer = (500, {})
         with mock.patch("builtins.print"):
-            self.assertFalse(bot.follow_ups({"+15550001": "Carol"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message"))
+            self.assertEqual([], bot.follow_ups_due({"+15550001": "Carol"}, KEYS, f"http://127.0.0.1:{self.server.server_address[1]}/message"))
         self.assertEqual(self.sent, [])
 
     def test_someone_no_longer_in_contacts_is_never_texted(self):
-        more, doors = self.run_due("dave")
-        self.assertEqual((more, self.asked, self.sent, doors), (False, [], [], [("/due", {})]))
+        went, doors = self.run_due("dave")
+        self.assertEqual((went, self.asked, self.sent, doors), ([], [], [], [("/due", {})]))
+
+
+class SayTest(Fakes, unittest.TestCase):
+    """Texts the agent sends while it is still working on its answer. The agent here is `turn`, a
+    function run in place of the model's turn; it asks through the bot's real door, as tools.py does."""
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.token_file = Path(folder.name) / "say.token"
+        for patch in (mock.patch.object(bot, "SAY_TOKEN", self.token_file), mock.patch.object(bot.Door, "token", ""), mock.patch("builtins.print")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        door = bot.start_door(0)
+        self.addCleanup(door.server_close)
+        self.addCleanup(door.shutdown)
+        self.url = f"http://127.0.0.1:{door.server_address[1]}"
+
+    def ask(self, text, person="carol", token=None):
+        return bot.ask(self.url + "/say", {"person": person, "text": text}, token or self.token_file.read_text(), 5)["result"]
+
+    def answer(self, turn):
+        with mock.patch.object(chat, "reply", lambda *_: turn()):
+            bot.answer(MESSAGE, "Carol", KEYS)
+        return [text for _, text in self.sent]
+
+    def test_it_goes_out_while_the_answer_is_still_being_worked_on(self):
+        def turn():
+            self.assertIn("Sent", self.ask("ooh let me look"))
+            self.assertEqual(self.sent, [("+15550001", "ooh let me look")])       # already gone, before there is an answer
+            return "they won!"
+
+        self.assertEqual(self.answer(turn), ["ooh let me look", "they won!"])
+
+    def test_nobody_can_be_texted_but_the_person_being_answered_right_then(self):
+        told = []
+        self.answer(lambda: told.append(self.ask("hi", person="ben")) or "hello")
+        told.append(self.ask("one more thing"))                                 # the turn is over
+        self.assertTrue(all(one.startswith("Error: nothing was sent") for one in told) and len(told) == 2)  # noqa: PLR2004  (both of them)
+        self.assertEqual(self.sent, [("+15550001", "hello")])
+
+    def test_four_texts_at_most_and_none_twice(self):
+        def turn():
+            for text in ("one", "one", "two", "three", "four"):
+                self.ask(text)
+            return "three"                                                      # its answer repeats one it sent
+
+        self.assertEqual(self.answer(turn), ["one", "two", "three"])
+
+    def test_an_empty_answer_is_fine_only_after_a_text(self):
+        def nothing():
+            raise chat.SaidNothingError("empty")
+
+        with self.assertRaises(chat.SaidNothingError):
+            self.answer(nothing)
+        self.assertEqual(self.answer(lambda: self.ask("that's all") and nothing()), ["that's all"])
+        self.assertEqual((self.reported, bot.turns), ([("reply", False), ("reply", True)], {}))
+
+    def test_a_text_that_doesnt_go_out_is_told_to_the_agent_and_doesnt_end_the_answer(self):
+        real, told = imessage.send, []
+        with mock.patch.object(imessage, "send", side_effect=[OSError("Messages"), None]) as send:
+            self.answer(lambda: told.append(self.ask("let me look")) or "they won!")
+        self.assertTrue(told[0].startswith("Error: it didn't go out"))
+        self.assertEqual(send.call_args.args, ("+15550001", "they won!"))
+        self.assertIs(imessage.send, real)
+
+    def test_only_with_the_token_and_only_this_account_can_read_it(self):
+        self.assertEqual(self.token_file.stat().st_mode & 0o777, 0o600)
+        for token in ("wrong", "é"):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                bot.ask(self.url + "/say", {"person": "carol", "text": "hi"}, token, 5)
+            self.assertEqual(refused.exception.code, HTTPStatus.UNAUTHORIZED)
+            refused.exception.close()
+
+
+class LinesTest(unittest.TestCase):
+    def test_nobody_waits_for_someone_elses_answer_and_each_persons_come_in_order(self):
+        done, release = [], threading.Event()
+        with mock.patch.dict(bot.lines, clear=True), mock.patch("builtins.print"):
+            bot.in_line("carol", lambda: release.wait(5) and done.append("carol 1"))
+            bot.in_line("carol", lambda: 1 / 0)                                  # one that breaks doesn't end her line
+            bot.in_line("carol", lambda: done.append("carol 2"))
+            bot.in_line("ben", lambda: done.append("ben"))
+            bot.lines["ben"].join()
+            self.assertEqual((done, bot.busy("carol"), bot.busy("ben"), bot.busy("dave")), (["ben"], True, False, False))
+            release.set()
+            bot.lines["carol"].join()
+        self.assertEqual(done, ["ben", "carol 1", "carol 2"])
 
 
 class PhotosTest(Fakes, unittest.TestCase):

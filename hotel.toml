@@ -28,9 +28,9 @@ tier = "fast"
 # the real model, on an orchestra that keeps nothing (its --throwaway gateway). Nobody is texted.
 [[suite]]
 name = "chat-agent"
-description = "With the real model, the chat agent keeps its workings to itself, never claims to set a reminder, keeps what a person asks it to, and follows up with them only when it should."
+description = "With the real model, the chat agent keeps its workings to itself, never claims to set a reminder, keeps what a person asks it to, follows up with them only when it should, and says something before a slow search."
 tier = "live"
-env = { ORCHESTRA_URL = "http://127.0.0.1:8912", SUBROUTINER_URL = "http://127.0.0.1:8913" }     # 8913: each case's stand-in
+env = { ORCHESTRA_URL = "http://127.0.0.1:8912", SUBROUTINER_URL = "http://127.0.0.1:8913", TEXTBOT_URL = "http://127.0.0.1:8914" }     # 8913: each case's stand-in; 8914: its bot.py
 [suite.service]
 start = "$HOME/projects/harness/.venv/bin/orchestra gateway --throwaway --port 8912"
 ready_url = "http://127.0.0.1:8912/health"

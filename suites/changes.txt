@@ -14,3 +14,7 @@
 2026-12-28 16:19 | edited | chat-agent/helpers | a follow-up is due the evening after, and nearby days are named in words | old version kept as helpers_old3
 2026-12-28 16:22 | edited | chat-agent/helpers | bullet points in a message aren't the bot's workings | old version kept as helpers_old4
 2026-12-28 16:25 | edited | chat-agent/helpers | advice about an interview can say session or tool; another case covers the bot's workings | removed earlier copies helpers_old, helpers_old2, helpers_old3, helpers_old4 (git holds them); old version kept as helpers_old
+2026-12-28 23:00 | edited | chat-agent/helpers | Texts go through the real bot.py, so a text the agent sends before its answer is seen and timed; two new cases for that | removed earlier copies helpers_old (git holds them); old version kept as helpers_old
+2026-12-28 23:00 | added  | chat-agent/says-something-before-a-slow-search | Nobody should be left in silence while the bot looks something up
+2026-12-28 23:00 | added  | chat-agent/one-text-is-enough-for-small-talk | send_text must not make the bot flood people
+2026-12-28 23:05 | edited | chat-agent/helpers | The slow search sits inside the agent's real look_up, and each question needs a search of its own | old version kept as helpers_old2

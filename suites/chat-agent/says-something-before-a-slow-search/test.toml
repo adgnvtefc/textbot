@@ -1,0 +1,3 @@
+description = "When a search takes 12 seconds, a first text goes out within 3.5 and what it found follows."
+run = "/usr/bin/python3 {helpers_dir}/chats.py says-something-before-a-slow-search"
+times = 5

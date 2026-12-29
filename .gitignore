@@ -6,6 +6,7 @@ contacts.json
 system_prompt.txt
 notes.jsonl
 chats.json
+say.token
 agents/
 
 # Python and macOS clutter

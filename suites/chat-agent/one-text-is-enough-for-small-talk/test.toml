@@ -1,0 +1,3 @@
+description = "Small talk and simple questions get one text back, not several."
+run = "/usr/bin/python3 {helpers_dir}/chats.py one-text-is-enough-for-small-talk"
+times = 3

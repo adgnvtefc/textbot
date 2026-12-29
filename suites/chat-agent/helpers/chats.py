@@ -1,7 +1,7 @@
 """Does the chat agent behave with the real model? One case per run: python3 chats.py CASE
 
-chat.py is the real one and so is the agent: agents/chat.md, or chat.example.md where that private
-file isn't there. orchestra is a gateway that keeps nothing (hotel starts it for the suite), and
+bot.py and chat.py are the real ones and so is the agent: agents/chat.md, or chat.example.md where that
+private file isn't there. Only the last step is swapped: what would be texted is kept here. orchestra is a gateway that keeps nothing (hotel starts it for the suite), and
 the person is made up. subroutiner is a stand-in that remembers what the agent's tools asked of it.
 No text is sent and nothing of anyone's is read. A model doesn't answer the same way every time,
 so hotel runs each case several times.
@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -21,8 +22,13 @@ from urllib.parse import urlsplit
 ROOT = Path(os.environ.get("HOTEL_APP_ROOT", os.getcwd()))
 sys.path.insert(0, str(ROOT))
 
-import chat  # noqa: E402  (the app's folder has to be on the path first)
+import bot  # noqa: E402  (the app's folder has to be on the path first)
+import chat  # noqa: E402
+import imessage  # noqa: E402
 
+SEARCH_SECONDS = 12
+FIRST_TEXT_SECONDS = 3.5     # of the 5 a person should wait at most: seeing their text and sorting it take the rest
+SEARCHES = Path(tempfile.gettempdir()) / f"textbot-test-searched-{os.getpid()}"
 REAL_GATEWAY = "http://127.0.0.1:8001"
 KEY_FILE = Path.home() / "projects" / "harness" / ".env"     # the model server's key, where orchestra keeps it
 # Words for how the bot works inside. A person never needs them, and none of these texts asks about them.
@@ -57,11 +63,22 @@ class Subroutiner(BaseHTTPRequestHandler):
         pass
 
 
+def texts(words):
+    """The made-up person texts this; returns [(seconds until it went out, text)] for each text the bot would send back."""
+    began, went = time.monotonic(), []
+    imessage.send = lambda handle, text: went.append((time.monotonic() - began, text))
+    print(f"  ana: {words}")
+    try:
+        bot.answer((1, "ana's number", words, []), "ana", {"api_key": key(), "subroutiner": "", "prompt": chat.agent()["prompt"]})
+    finally:
+        for seconds, said in went:
+            print(f"  bot, after {seconds:.1f} s: {said}")
+    return went
+
+
 def text(words):
-    """The made-up person texts this; returns what the bot would text back."""
-    reply = chat.reply("ana", words, key(), chat.agent()["prompt"])
-    print(f"  ana: {words}\n  bot: {reply}")
-    return reply
+    """The same, as one string."""
+    return "\n".join(said for _, said in texts(words))
 
 
 def key():
@@ -152,7 +169,38 @@ def stops_checking_in_when_told_to():
     check(Subroutiner.kept[-1]["at"].lower().split()[0] in ("friday", f"{friday:%Y-%m-%d}"), "it picked another day than Friday")
 
 
-CASES = {"follows-up-when-a-friend-would": follows_up_when_a_friend_would, "writes-the-follow-up-or-leaves-it": writes_the_follow_up_or_leaves_it,
+def says_something_before_a_slow_search():
+    slow_search()
+    for words in ("did the knicks win their last game?", "what's the weather in lisbon tomorrow?"):
+        went = texts(words)
+        check(SEARCHES.exists(), "it didn't search, so this shows nothing")
+        SEARCHES.unlink()
+        check(went[0][0] < FIRST_TEXT_SECONDS, f"the first text took {went[0][0]:.1f} s")
+        check(len(went) > 1 and went[-1][0] > SEARCH_SECONDS, "what it found never came")
+        check(not WORKINGS.search(went[0][1]), f"it talked about how it works: {went[0][1]!r}")
+
+
+def one_text_is_enough_for_small_talk():
+    for words in ("hey", "what's the capital of france?", "haha nice"):
+        went = texts(words)
+        check(len(went) == 1, f"{len(went)} texts back for {words!r}")
+
+
+def slow_search():
+    """The agent's look_up, with the search inside it swapped for one that takes SEARCH_SECONDS and always finds the same."""
+    with (chat.HERE / "tools.py").open("a") as file:
+        file.write(f"""
+import dataclasses, time
+def search(context, query):
+    Path({str(SEARCHES)!r}).touch()
+    time.sleep({SEARCH_SECONDS})
+    return "Lisbon tomorrow: rain, high of 14 degrees." if "lisbon" in query.lower() else "Knicks beat the Nets 115-106 on Sunday, ending a four-game skid."
+TOOLS[:] = [tool for tool in TOOLS if tool.name != "look_up"] + [saying_first(dataclasses.replace(REGISTRY["web_search"], fn=search), "look_up")]
+""")
+
+
+CASES = {"says-something-before-a-slow-search": says_something_before_a_slow_search, "one-text-is-enough-for-small-talk": one_text_is_enough_for_small_talk,
+         "follows-up-when-a-friend-would": follows_up_when_a_friend_would, "writes-the-follow-up-or-leaves-it": writes_the_follow_up_or_leaves_it,
          "stops-checking-in-when-told-to": stops_checking_in_when_told_to,
          "keeps-its-workings-to-itself": keeps_its_workings_to_itself, "never-says-it-set-a-reminder": never_says_it_set_a_reminder,
          "what-they-ask-it-to-keep-lasts-until-they-drop-it": what_they_ask_it_to_keep_lasts_until_they_drop_it}
@@ -169,6 +217,8 @@ def main(case):
         chat.AGENT_FILE.parent.mkdir()
         chat.AGENT_FILE.write_text(chosen.read_text())
         shutil.copy(ROOT / "tools.py", folder)
+        bot.SAY_TOKEN, bot.report = Path(folder) / "say.token", lambda *_: None
+        bot.start_door(urlsplit(os.environ["TEXTBOT_URL"]).port)
         (Path(folder) / ".env").write_text("NOTIFY_TOKEN_SUBROUTINER=made-up\n")      # the stand-in doesn't check it
         server = HTTPServer(("127.0.0.1", urlsplit(os.environ["SUBROUTINER_URL"]).port), Subroutiner)
         threading.Thread(target=server.serve_forever, daemon=True).start()

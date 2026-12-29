@@ -233,7 +233,7 @@ class ChatTest(unittest.TestCase):
         example = Path(chat.__file__).resolve().parent / "chat.example.md"
         self.assertEqual(chat.agent(example)["model"], "Qwen4-35B-A3B-MLX-8bit")
         text = example.read_text()
-        for setting in ("temperature: 1.0\n", "max_steps: 6\n", "max_tokens: 4000\n", "tools:\n  - retrieve_photo\n  - add_bullet\n  - edit_bullet\n  - forget_bullet\n"):
+        for setting in ("temperature: 1.0\n", "max_steps: 8\n", "max_tokens: 4000\n", "tools:\n  - send_text\n  - retrieve_photo\n  - add_bullet\n  - edit_bullet\n  - forget_bullet\n"):
             self.assertIn(setting, text)
         self.assertIn("You cannot set reminders", text)                # what is particular to this agent is in its own file
         self.assertNotIn("artifact:", text)                            # what a photo's line means is orchestra's to say: it tells
